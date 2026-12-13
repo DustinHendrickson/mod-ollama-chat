@@ -6,6 +6,9 @@
 #include "Config.h"
 #include "Log.h"
 #include "mod-ollama-chat_api.h"
+#include "mod-ollama-chat_autopilot.h"
+#include "mod-ollama-chat_monitor.h"
+#include "mod-ollama-chat_buffs.h"
 #include "mod-ollama-chat_capability.h"
 #include "mod-ollama-chat_dispatch.h"
 #include "mod-ollama-chat_memory.h"
@@ -98,7 +101,7 @@ const char* OllamaProvider_Name(OllamaProvider provider)
         default:                        return "ollama";
     }
 }
-uint32_t    g_OllamaNumPredict = 40;
+uint32_t    g_OllamaNumPredict = 0;
 float       g_OllamaTemperature = 0.8f;
 float       g_OllamaTopP = 0.95f;
 float       g_OllamaRepeatPenalty = 1.1f;
@@ -106,6 +109,9 @@ uint32_t    g_OllamaNumCtx = 0;
 uint32_t    g_OllamaNumThreads = 0;
 std::string g_OllamaStop = "";
 std::string g_OllamaSystemPrompt = "";
+std::string g_AutopilotModel;
+uint32_t    g_AutopilotNumPredict = 0;
+std::string g_AutopilotSystemPrompt;
 std::string g_OllamaSeed = "";
 int32_t     g_OllamaTopK             = -1;
 float       g_OllamaMinP             = -1.0f;
@@ -287,6 +293,7 @@ std::string g_ChatExtraInfoTemplate;
 // Personality and Prompt Data
 // --------------------------------------------
 std::unordered_map<uint64_t, std::string> g_BotPersonalityList;
+std::mutex g_BotPersonalityMutex;
 std::unordered_map<std::string, std::string> g_PersonalityPrompts;
 std::vector<std::string> g_PersonalityKeys;
 std::vector<std::string> g_PersonalityKeysRandomOnly;
@@ -506,6 +513,7 @@ void LoadBotPersonalityList()
     {
         uint64_t personalityBotGUID = result->Fetch()[0].Get<uint64_t>();
         std::string personalityKey = result->Fetch()[1].Get<std::string>();
+        std::lock_guard<std::mutex> lock(g_BotPersonalityMutex);
         g_BotPersonalityList[personalityBotGUID] = personalityKey;
     } while (result->NextRow());
 }
@@ -610,7 +618,7 @@ void LoadOllamaChatConfig()
         }
     }
 
-    g_OllamaNumPredict                = sConfigMgr->GetOption<uint32_t>("OllamaChat.NumPredict", 40);
+    g_OllamaNumPredict                = sConfigMgr->GetOption<uint32_t>("OllamaChat.NumPredict", 0);
     g_OllamaTemperature               = sConfigMgr->GetOption<float>("OllamaChat.Temperature", 0.8f);
     g_OllamaTopP                      = sConfigMgr->GetOption<float>("OllamaChat.TopP", 0.95f);
     g_OllamaRepeatPenalty             = sConfigMgr->GetOption<float>("OllamaChat.RepeatPenalty", 1.1f);
@@ -619,6 +627,15 @@ void LoadOllamaChatConfig()
     g_OllamaStop                      = sConfigMgr->GetOption<std::string>("OllamaChat.Stop", "");
     g_OllamaSystemPrompt              = sConfigMgr->GetOption<std::string>("OllamaChat.SystemPrompt", "");
     g_OllamaSeed                      = sConfigMgr->GetOption<std::string>("OllamaChat.Seed", "");
+
+    g_AutopilotModel                  = sConfigMgr->GetOption<std::string>("OllamaChat.Autopilot.Model", "");
+    g_AutopilotNumPredict             = sConfigMgr->GetOption<uint32_t>("OllamaChat.Autopilot.NumPredict", 0);
+    g_AutopilotSystemPrompt           = sConfigMgr->GetOption<std::string>("OllamaChat.Autopilot.SystemPrompt", "");
+    if (g_AutopilotSystemPrompt.empty())
+        g_AutopilotSystemPrompt =
+            "You are the mind of a World of Warcraft character who plays on their own: you decide who "
+            "they are, what they want and what they do, and give orders to their own AI the way a player "
+            "commands their bot. Answer with a single JSON object and nothing else.";
 
     g_MaxConcurrentQueries            = sConfigMgr->GetOption<uint32_t>("OllamaChat.MaxConcurrentQueries", 0);
 
@@ -919,6 +936,11 @@ void LoadOllamaChatConfig()
     // the g_Ollama* globals directly -- reassigning those here would free the
     // buffers under a worker mid-request.
     OllamaConfig_Publish();
+
+    // After the snapshot setting above: autopilot depends on it.
+    Autopilot_LoadConfig();
+    Monitor_LoadConfig();
+    Buffs_LoadConfig();
 
     LoadPersonalityTemplatesFromDB();
 
@@ -1228,6 +1250,11 @@ void OllamaChatConfigWorldScript::OnStartup()
     Roleplay_Load();
     Memory_Load();
 
+    // Registers the `autopilot` playerbots strategy. Playerbots built its
+    // strategy contexts in OnBeforeWorldInitialized, and no bot has logged in
+    // yet, so nothing can be reading the creator maps while we add to them.
+    Autopilot_Load();
+
     // Spread the three periodic saves so they do not all come due on the same
     // world tick. Each is incremental now, but they queue onto one database
     // worker and there is no reason to bunch them.
@@ -1269,6 +1296,7 @@ void OllamaChatConfigWorldScript::OnShutdown()
 
     SaveBotConversationHistoryToDB();
     Memory_SaveAll();
+    Autopilot_SaveAll();
     if (g_EnableSentimentTracking)
         SaveBotPlayerSentimentsToDB();
 

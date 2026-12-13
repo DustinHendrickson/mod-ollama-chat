@@ -771,12 +771,13 @@ void Topics_BroadcastEventToNearby(Player* actor, const std::string& text, float
     if (!actor || text.empty() || g_TopicEventMemorySize == 0)
         return;
 
-    for (auto const& pair : ObjectAccessor::GetPlayers())
+    // The actor's own map only: this runs on its map thread, on every kill,
+    // and every player online was a scan per kill.
+    Map::PlayerList const& players = actor->GetMap()->GetPlayers();
+    for (auto itr = players.begin(); itr != players.end(); ++itr)
     {
-        Player* witness = pair.second;
+        Player* witness = itr->GetSource();
         if (!witness || witness == actor || !witness->IsInWorld())
-            continue;
-        if (witness->GetMap() != actor->GetMap())
             continue;
         if (!actor->IsWithinDistInMap(witness, radius))
             continue;
@@ -817,4 +818,19 @@ void Topics_Update()
                  ? g_state.erase(it)
                  : std::next(it);
     }
+}
+
+bool Topics_GetDebug(ObjectGuid botGuid, std::vector<std::string>& recentKeys,
+                     std::vector<std::pair<std::string, uint32_t>>& witnessed)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    auto it = g_state.find(botGuid.GetRawValue());
+    if (it == g_state.end())
+        return false;
+    const Clock::time_point now = Clock::now();
+    recentKeys.assign(it->second.recentKeys.begin(), it->second.recentKeys.end());
+    for (const WitnessedEvent& e : it->second.memory)
+        witnessed.emplace_back(e.text,
+            uint32_t(std::chrono::duration_cast<std::chrono::seconds>(now - e.when).count()));
+    return true;
 }

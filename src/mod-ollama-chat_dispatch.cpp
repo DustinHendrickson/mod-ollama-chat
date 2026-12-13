@@ -1,8 +1,10 @@
 #include "mod-ollama-chat_dispatch.h"
 #include "mod-ollama-chat_api.h"
+#include "mod-ollama-chat_autopilot.h"
 #include "mod-ollama-chat_config.h"
 #include "mod-ollama-chat_expression.h"
 #include "mod-ollama-chat_governor.h"
+#include "mod-ollama-chat_handler.h"
 #include "mod-ollama-chat_memory.h"
 #include "mod-ollama-chat_response.h"
 #include "mod-ollama-chat_roleplay.h"
@@ -24,10 +26,14 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotMgr.h"
 
+#include <algorithm>
+#include <cctype>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <ctime>
 #include <deque>
+#include <unordered_map>
 #include <list>
 #include <mutex>
 #include <thread>
@@ -37,7 +43,7 @@ namespace
 {
     using Clock = std::chrono::steady_clock;
 
-    enum class TaskType : uint8_t { ChatReply, Sentiment, Condense, Relationship };
+    enum class TaskType : uint8_t { ChatReply, Sentiment, Condense, Relationship, Job };
 
     struct Task
     {
@@ -55,13 +61,56 @@ namespace
         uint64_t    memoryOtherGuid = 0;
         std::string memoryOtherName;
         std::string memoryPrompt;
+
+        // Job payload.
+        std::function<void()> job;
     };
+
+    // Takes every request tag out of a reply -- "[request: ...]", and the
+    // variants models drift into: "(request: ...)", "[Request - ...]" -- and
+    // returns what the last one says, trimmed and short; "" when there is
+    // none. Every one is removed, so none is ever spoken.
+    std::string TakeRequestTags(std::string& text)
+    {
+        std::string found;
+        for (size_t from = 0;;)
+        {
+            std::string lower = text;
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                           [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+            const size_t word = lower.find("request", from);
+            if (word == std::string::npos)
+                break;
+            // An opening bracket right before the word (spaces allowed).
+            size_t open = word;
+            while (open > 0 && lower[open - 1] == ' ')
+                --open;
+            if (open == 0 || (lower[open - 1] != '[' && lower[open - 1] != '('))
+            {
+                from = word + 7;
+                continue;
+            }
+            --open;
+            const char closer = lower[open] == '[' ? ']' : ')';
+            const size_t close = text.find(closer, word);
+            std::string inside = text.substr(word + 7, close == std::string::npos ? std::string::npos
+                                                                                  : close - word - 7);
+            inside.erase(0, inside.find_first_not_of(" \t\r\n:-="));
+            inside.erase(inside.find_last_not_of(" \t\r\n") + 1);
+            if (!inside.empty())
+                found = inside;
+            text.erase(open, close == std::string::npos ? std::string::npos : close - open + 1);
+            from = open;
+        }
+        return Utf8Truncate(found, 160);
+    }
 
     struct Completion
     {
         OllamaChatRequest request;
         std::string       text;
         uint32_t          emoteId = 0;
+        std::string       requestWhat;   // a player's request the model read, for autopilot
         Clock::time_point deliverAt;
     };
 
@@ -88,6 +137,57 @@ namespace
     std::mutex  g_errorMutex;
     std::string g_lastError;
 
+    // --- debug trace (monitor addon) ---------------------------------------
+    // Workers and the world thread both write it, under its own mutex only.
+
+    constexpr size_t kTraceBots  = 256;
+    constexpr size_t kTraceLines = 15;
+    std::mutex                                     g_traceMutex;
+    std::unordered_map<uint64_t, OllamaChatTrace> g_traces;
+
+    uint32_t TraceNow() { return uint32_t(std::time(nullptr)); }
+
+    OllamaChatTrace& TraceOfLocked(uint64_t botGuid)
+    {
+        if (g_traces.size() >= kTraceBots && !g_traces.count(botGuid))
+        {
+            auto oldest = std::min_element(g_traces.begin(), g_traces.end(),
+                [](const auto& a, const auto& b) { return a.second.lastAt < b.second.lastAt; });
+            g_traces.erase(oldest);
+        }
+        OllamaChatTrace& t = g_traces[botGuid];
+        t.lastAt = TraceNow();
+        return t;
+    }
+
+    void TraceLine(const OllamaChatRequest& r, const std::string& text, const std::string& outcome)
+    {
+        OllamaChatTraceLine line;
+        line.at          = TraceNow();
+        line.source      = uint8_t(r.source);
+        line.channelName = r.channelName;
+        line.targetGuid  = r.targetGuid;
+        line.chainDepth  = r.chainDepth;
+        line.heard       = r.originMessage;
+        line.text        = text;
+        line.outcome     = outcome;
+
+        std::lock_guard<std::mutex> lock(g_traceMutex);
+        OllamaChatTrace& t = TraceOfLocked(r.botGuid);
+        t.lines.push_back(std::move(line));
+        while (t.lines.size() > kTraceLines)
+            t.lines.pop_front();
+    }
+
+    void TraceExchange(uint64_t botGuid, const std::string& prompt, const std::string& raw, uint64_t latencyMs)
+    {
+        std::lock_guard<std::mutex> lock(g_traceMutex);
+        OllamaChatTrace& t = TraceOfLocked(botGuid);
+        t.lastPrompt    = prompt;
+        t.lastRaw       = raw;
+        t.lastLatencyMs = latencyMs;
+    }
+
     void RecordError(const std::string& what)
     {
         ++g_totalFailed;
@@ -100,15 +200,34 @@ namespace
     void RunChatTask(const Task& task)
     {
         OllamaApiResult api = QueryOllama(task.request.prompt, task.request.kind);
+        TraceExchange(task.request.botGuid, task.request.prompt, api.ok ? api.text : "(error) " + api.error,
+                      api.latencyMs);
 
         if (!api.ok)
         {
             RecordError(api.error);
+            TraceLine(task.request, std::string(), "failed: " + api.error);
             return;
         }
 
+        // "[request: pick the Silverleaf by the road]": strings only, here in
+        // the worker; autopilot gets it on delivery, on the world thread.
+        // A reasoning block can quote the instruction ("end with [request:"):
+        // only what comes after it counts.
+        std::string raw = task.request.autopilotRequests ? StripThinkTags(api.text) : api.text;
+        std::string requestWhat;
+        if (task.request.autopilotRequests)
+            requestWhat = TakeRequestTags(raw);
+
         uint32_t emoteId = 0;
-        std::string text = ProcessLlmResponse(api.text, task.request.botName, &emoteId);
+        std::string text = ProcessLlmResponse(raw, task.request.botName, &emoteId);
+        if (task.request.autopilotRequests)
+        {
+            // Anything cleanup turned back into a tag shape is never spoken either.
+            const std::string late = TakeRequestTags(text);
+            if (requestWhat.empty())
+                requestWhat = late;
+        }
 
         // Roleplay mode rejects lines carrying out-of-world vocabulary rather
         // than mangling the sentence around the offending word.
@@ -124,9 +243,11 @@ namespace
             text = std::move(filtered);
         }
 
-        if (text.empty())
+        // Nothing to say but a request was made: autopilot still hears it.
+        if (text.empty() && requestWhat.empty())
         {
             ++g_droppedEmpty;
+            TraceLine(task.request, std::string(), "nothing usable after cleanup (see the raw reply)");
             if (g_DebugEnabled)
                 LOG_INFO("module.ollamachat",
                          "[Ollama Chat] Bot {} produced nothing usable after cleanup.",
@@ -138,6 +259,7 @@ namespace
         completion.request = task.request;
         completion.text    = std::move(text);
         completion.emoteId = emoteId;
+        completion.requestWhat = std::move(requestWhat);
 
         uint32_t delayMs = 0;
         if (g_EnableTypingSimulation)
@@ -196,6 +318,10 @@ namespace
                     case TaskType::Relationship:
                         Memory_RunRelationshipUpdate(task.memoryBotGuid, task.memoryOtherGuid,
                                                      task.memoryOtherName, task.memoryPrompt);
+                        break;
+                    case TaskType::Job:
+                        if (task.job)
+                            task.job();
                         break;
                     default:
                         RunChatTask(task);
@@ -326,6 +452,14 @@ namespace
 
     void Deliver(const Completion& c, const OllamaWorldSnapshot& world)
     {
+        // A request read in the player's line goes to autopilot whether or not
+        // the spoken reply makes it out (cooldowns, nobody in range).
+        if (!c.requestWhat.empty())
+            Autopilot_NotePlayerRequest(c.request.botGuid, c.request.targetGuid, c.requestWhat,
+                                        c.request.originMessage);
+        if (c.text.empty())
+            return;   // the request was all there was
+
         Player* bot = ObjectAccessor::FindConnectedPlayer(ObjectGuid(c.request.botGuid));
         if (!bot || !bot->IsInWorld())
             return;
@@ -350,6 +484,7 @@ namespace
         // as anti-repetition working.
         if (!directAddress && Governor_IsRepetitive(botGuid, c.request.scopeKey, c.text))
         {
+            TraceLine(c.request, c.text, "dropped: repeats something said recently");
             ++g_droppedGovernor;
             if (g_DebugEnabled)
                 LOG_INFO("module.ollamachat",
@@ -360,6 +495,7 @@ namespace
 
         if (!Governor_TryConsumeSend(botGuid, c.request.scopeKey, directAddress))
         {
+            TraceLine(c.request, c.text, "dropped: cooldown or rate limit");
             ++g_droppedGovernor;
             if (g_DebugEnabled)
                 LOG_INFO("module.ollamachat",
@@ -369,8 +505,12 @@ namespace
         }
 
         Channel* channel = nullptr;
-        if (!RouteMessage(bot, botAI, c, world, channel))
+        g_OllamaDeliveringReply = true;
+        const bool routed = RouteMessage(bot, botAI, c, world, channel);
+        g_OllamaDeliveringReply = false;
+        if (!routed)
         {
+            TraceLine(c.request, c.text, "dropped: nowhere to send it");
             if (g_DebugEnabled)
                 LOG_INFO("module.ollamachat",
                          "[Ollama Chat] Bot {} had nowhere to send its reply ({}).",
@@ -380,6 +520,7 @@ namespace
 
         Governor_RecordUtterance(botGuid, c.request.scopeKey, c.text);
         ++g_totalDelivered;
+        TraceLine(c.request, c.text, "said");
 
         // This bot is now in a conversation with whoever it just answered, so
         // their next line in this scope is a turn in it rather than ambient
@@ -638,6 +779,28 @@ namespace
     }
 }
 
+bool OllamaDispatch_BackgroundHasRoom()
+{
+    std::lock_guard<std::mutex> lock(g_queueMutex);
+    return g_running && (g_MaxQueueDepth == 0 || g_queue.size() < g_MaxQueueDepth / 2);
+}
+
+bool OllamaDispatch_SubmitJob(std::function<void()> job)
+{
+    if (!job)
+        return false;
+
+    Task task;
+    task.type = TaskType::Job;
+    task.job  = std::move(job);
+
+    if (!SubmitBackground(std::move(task)))
+        return false;
+
+    g_queueCv.notify_one();
+    return true;
+}
+
 void OllamaDispatch_SubmitCondensation(uint64_t botGuid, const std::string& prompt)
 {
     if (botGuid == 0 || prompt.empty())
@@ -761,4 +924,32 @@ Channel* OllamaResolveZoneChannel(Player* bot, uint32_t chatChannelId)
     }
 
     return nullptr;
+}
+
+bool OllamaDispatch_GetTrace(uint64_t botGuid, OllamaChatTrace& out)
+{
+    std::lock_guard<std::mutex> lock(g_traceMutex);
+    auto it = g_traces.find(botGuid);
+    if (it == g_traces.end())
+        return false;
+    out = it->second;
+    return true;
+}
+
+uint32_t OllamaDispatch_PendingFor(uint64_t botGuid)
+{
+    uint32_t n = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_queueMutex);
+        for (const Task& t : g_queue)
+            if (t.request.botGuid == botGuid)
+                ++n;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_doneMutex);
+        for (const Completion& c : g_done)
+            if (c.request.botGuid == botGuid)
+                ++n;
+    }
+    return n;
 }

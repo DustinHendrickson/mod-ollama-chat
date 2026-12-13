@@ -539,7 +539,10 @@ void Memory_RunCondensation(uint64_t botGuid, const std::string& prompt)
 
     {
         std::lock_guard<std::mutex> lock(g_mutex);
-        OllamaMemoryState& state = g_state[botGuid];
+        auto found = g_state.find(botGuid);
+        if (found == g_state.end())
+            return;   // logged out meanwhile: do not re-create its entry
+        OllamaMemoryState& state = found->second;
         state.condensing = false;
 
         if (!fresh.empty())
@@ -609,7 +612,10 @@ void Memory_RunRelationshipUpdate(uint64_t botGuid, uint64_t otherGuid,
     }
 
     std::lock_guard<std::mutex> lock(g_mutex);
-    OllamaMemoryState& state = g_state[botGuid];
+    auto found = g_state.find(botGuid);
+    if (found == g_state.end())
+        return;   // logged out meanwhile: do not re-create its entry
+    OllamaMemoryState& state = found->second;
     state.relationshipPending[otherGuid] = false;
 
     if (description.empty())
@@ -626,4 +632,20 @@ void Memory_RunRelationshipUpdate(uint64_t botGuid, uint64_t otherGuid,
         LOG_INFO("module.ollamachat",
                  "[Ollama Chat] Bot {} relationship with {} updated: {}",
                  botGuid, otherName, rel.description);
+}
+
+bool Memory_GetDebug(uint64_t botGuid, BotMemoryDebug& out)
+{
+    // Not nested: HistoryTokens takes the conversation mutex on its own.
+    out.historyTokens = HistoryTokens(botGuid);
+
+    std::lock_guard<std::mutex> lock(g_mutex);
+    auto it = g_state.find(botGuid);
+    if (it == g_state.end())
+        return out.historyTokens > 0;
+    out.memories   = it->second.memories;
+    out.condensing = it->second.condensing;
+    for (const auto& [other, rel] : it->second.relationships)
+        out.relationships.push_back(rel);
+    return true;
 }

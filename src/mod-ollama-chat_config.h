@@ -73,6 +73,12 @@ extern uint32_t    g_OllamaNumCtx;
 extern uint32_t    g_OllamaNumThreads;
 extern std::string g_OllamaStop;
 extern std::string g_OllamaSystemPrompt;
+
+// Autopilot planner overrides. Strings: published to workers only through
+// OllamaConfig_Publish, never read off-thread.
+extern std::string g_AutopilotModel;          // empty = OllamaChat.Model
+extern uint32_t    g_AutopilotNumPredict;
+extern std::string g_AutopilotSystemPrompt;
 extern std::string g_OllamaSeed;
 
 // Optional sampling controls for response diversity. All default to "unset",
@@ -125,6 +131,9 @@ extern std::string g_ChatExtraInfoTemplate;
 // Personality and Prompt Data
 // --------------------------------------------
 extern std::unordered_map<uint64_t, std::string> g_BotPersonalityList;
+// Guards g_BotPersonalityList: GetBotPersonality runs on map threads (kill,
+// loot and level events), several at once.
+extern std::mutex g_BotPersonalityMutex;
 extern std::unordered_map<std::string, std::string> g_PersonalityPrompts;
 extern std::vector<std::string> g_PersonalityKeys;
 extern std::vector<std::string> g_PersonalityKeysRandomOnly; // Personalities that can be randomly assigned

@@ -5,6 +5,8 @@
 #include "mod-ollama-chat_handler.h"
 
 #include "ObjectGuid.h"
+#include <deque>
+#include <functional>
 #include <string>
 #include <cstdint>
 
@@ -85,6 +87,11 @@ struct OllamaChatRequest
     bool triggerBotReplies = true;   // let other bots hear this line
     bool recordHistory     = false;  // append to conversation history
     bool updateSentiment   = false;  // run sentiment analysis on originMessage
+
+    // The prompt asked the model to tag a request ("[request: ...]") when the
+    // player asks an autopilot bot to do something. The tag is taken out of
+    // the line in the worker and handed to autopilot on delivery.
+    bool autopilotRequests = false;
 };
 
 // Submit a request. Returns false when the queue is at MaxQueueDepth, in which
@@ -113,6 +120,17 @@ void OllamaDispatch_SubmitRelationship(uint64_t botGuid, uint64_t otherGuid,
                                        const std::string& otherName,
                                        const std::string& prompt);
 
+// Run arbitrary background work on a dispatcher worker -- for features that
+// own their own result handling (the autopilot planner). The job must obey
+// the worker rules: HTTP and string work only, no Player/Map/Channel access,
+// no config string reads. Best-effort like sentiment: refused (returns false)
+// when the queue is past half depth, so it never crowds out chat.
+bool OllamaDispatch_SubmitJob(std::function<void()> job);
+
+// Would SubmitJob accept a job right now? Lets a caller skip building an
+// expensive request that would only be refused.
+bool OllamaDispatch_BackgroundHasRoom();
+
 // A player emoted at a bot and the bot decided to answer in words.
 // World thread only.
 void OllamaChat_DispatchEmoteReaction(Player* bot, Player* player, uint32_t textEmote);
@@ -132,5 +150,31 @@ struct OllamaDispatchStats
     std::string lastError;
 };
 OllamaDispatchStats OllamaDispatch_GetStats();
+
+// Debug trace for the monitor addon: what a bot's chat replies came to, kept
+// for the most recently active few hundred bots. Any thread.
+struct OllamaChatTraceLine
+{
+    uint32_t    at = 0;            // Unix seconds
+    uint8_t     source = 0;        // ChatChannelSourceLocal
+    std::string channelName;
+    uint64_t    targetGuid = 0;
+    uint8_t     chainDepth = 0;
+    std::string heard;             // the message it answered, if any
+    std::string text;              // what it said (or would have said)
+    std::string outcome;           // "said", "repetitive", "cooldown", "failed: ...", ...
+};
+struct OllamaChatTrace
+{
+    std::deque<OllamaChatTraceLine> lines;   // oldest first
+    std::string lastPrompt;
+    std::string lastRaw;
+    uint32_t    lastAt = 0;
+    uint64_t    lastLatencyMs = 0;
+};
+bool OllamaDispatch_GetTrace(uint64_t botGuid, OllamaChatTrace& out);
+
+// Chat requests for this bot still queued or waiting to be delivered.
+uint32_t OllamaDispatch_PendingFor(uint64_t botGuid);
 
 #endif // MOD_OLLAMA_CHAT_DISPATCH_H

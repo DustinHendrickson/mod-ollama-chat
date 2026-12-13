@@ -1,4 +1,6 @@
 #include "mod-ollama-chat_config.h"
+#include "mod-ollama-chat_autopilot.h"
+#include "mod-ollama-chat_monitor.h"
 #include "mod-ollama-chat_handler.h"
 #include "mod-ollama-chat_random.h"
 #include "mod-ollama-chat_events.h"
@@ -33,6 +35,14 @@ void Addmod_ollama_chatScripts()
 
     // Bots react when a player emotes at them.
     new ChatOnEmote();
+
+    // Autopilot: bot roster, progress diary and the `autopilot` strategy.
+    new AutopilotPlayerScript();
+    new AutopilotGuildScript();
+    new AutopilotServerScript();
+
+    // Monitor addon bridge: bot list, debug pages, camera follow.
+    new OllamaMonitorScript();
 
     new OllamaChatConfigCommand();
 }

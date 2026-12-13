@@ -15,6 +15,7 @@
 #include "ChannelMgr.h"
 #include <sstream>
 #include <vector>
+#include <mutex>
 #include <list>
 #include "Containers.h"
 #include <fmt/core.h>
@@ -27,6 +28,7 @@
 #include <ctime>
 #include "DatabaseEnv.h"
 #include "mod-ollama-chat_handler.h"
+#include "mod-ollama-chat_autopilot.h"
 #include "mod-ollama-chat_api.h"
 #include "mod-ollama-chat_personality.h"
 #include "mod-ollama-chat_config.h"
@@ -46,6 +48,7 @@
 #include <iomanip>
 #include "SpellMgr.h"
 #include "SpellInfo.h"
+#include "SpellHistory.h"
 #include "SharedDefines.h"
 #include "Group.h"
 #include "Creature.h"
@@ -282,12 +285,62 @@ Channel* GetValidChannel(uint32_t teamId, const std::string& channelName, Player
     return channel;
 }
 
+thread_local bool g_OllamaDeliveringReply = false;
+
+namespace
+{
+    // A bot's say or yell, heard on its map thread, run on the world tick.
+    struct QueuedLine
+    {
+        uint64_t               speaker = 0;
+        uint32_t               type    = 0;
+        uint32_t               lang    = 0;
+        std::string            text;
+        ChatChannelSourceLocal source  = SRC_UNDEFINED_LOCAL;
+    };
+    std::mutex              g_botLinesMutex;
+    std::vector<QueuedLine> g_botLines;
+}
+
+void OllamaChat_UpdateBotLines()
+{
+    std::vector<QueuedLine> lines;
+    {
+        std::lock_guard<std::mutex> lock(g_botLinesMutex);
+        lines.swap(g_botLines);
+    }
+    for (QueuedLine& l : lines)
+    {
+        Player* speaker = ObjectAccessor::FindConnectedPlayer(ObjectGuid(l.speaker));
+        if (speaker && speaker->IsInWorld())
+            PlayerBotChatHandler::ProcessChat(speaker, l.type, l.lang, l.text, l.source, nullptr, nullptr);
+    }
+}
+
 bool PlayerBotChatHandler::OnPlayerCanUseChat(Player* player, uint32_t type, uint32_t lang, std::string& msg)
 {
-    if (!g_Enable)
+    if (!g_Enable || g_OllamaDeliveringReply)
         return true;
 
     ChatChannelSourceLocal sourceLocal = GetChannelSourceLocal(type);
+    if (sourceLocal == SRC_UNDEFINED_LOCAL)
+        return true;   // emotes and the like: nothing answers them here
+
+    // A bot speaks from its own map thread. Finding who answers scans
+    // players and builds prompts from live world state: do that on the world
+    // tick instead, a moment later, where every map is at rest. A client's
+    // line already arrives on the world thread.
+    if (player && OllamaIsBotPlayer(player) &&
+        (sourceLocal == SRC_SAY_LOCAL || sourceLocal == SRC_YELL_LOCAL))
+    {
+        if (msg.empty() || lang == LANG_ADDON)
+            return true;
+        std::lock_guard<std::mutex> lock(g_botLinesMutex);
+        if (g_botLines.size() < 512)   // a flood of bot lines is dropped, not hoarded
+            g_botLines.push_back({ player->GetGUID().GetRawValue(), type, lang, msg, sourceLocal });
+        return true;
+    }
+
     ProcessChat(player, type, lang, msg, sourceLocal, nullptr, nullptr);
     return true;
 }
@@ -327,6 +380,11 @@ bool PlayerBotChatHandler::OnPlayerCanUseChat(Player* player, uint32_t type, uin
     // Only process if our module is enabled
     if (!g_Enable)
         return true;
+
+    // Autopilot keeps whispers to and from its bots (bots' own included),
+    // so the model hears answers when it asked someone to group up.
+    if (type == CHAT_MSG_WHISPER && lang != LANG_ADDON && player && receiver && player != receiver)
+        Autopilot_NoteWhisper(player, receiver, msg);
 
     if (type == CHAT_MSG_WHISPER)
     {
@@ -717,7 +775,7 @@ std::string ChatHandler_GetBotSpellInfo(Player* bot)
             continue;
         if (spellInfo->SpellFamilyName == SPELLFAMILY_GENERIC)
             continue;
-        if (bot->HasSpellCooldown(spellId))
+        if (bot->GetSpellHistory()->HasCooldown(spellInfo))
             continue;
         
         const char* name = spellInfo->SpellName[0];
@@ -1725,7 +1783,9 @@ void PlayerBotChatHandler::ProcessChat(Player* player, uint32_t /*type*/, uint32
         if (!bot)
             continue;
 
-        // Everything below runs on the world thread: prompt building reads
+        // Everything below runs on the world thread: a client's line arrives
+        // there, and a bot's say or yell is queued to it from its map thread
+        // (OllamaChat_UpdateBotLines). Prompt building reads
         // live world state, and the governor decides before we spend an LLM
         // call rather than after.
         // A line aimed at this bot is owed an answer, so it skips the pacing
@@ -1745,6 +1805,22 @@ void PlayerBotChatHandler::ProcessChat(Player* player, uint32_t /*type*/, uint32
         if (prompt.empty())
             continue;
 
+        // A real player talking to an autopilot bot may be asking it to do
+        // something. The chat model tags that; autopilot's planner decides
+        // what the bot does about it (or must do it, in obey mode).
+        const int requestMode = (directAddress && !senderIsBot) ? Autopilot_RequestMode(bot, player) : 0;
+        if (requestMode)
+            prompt += SafeFormat(
+                "\nIf {0} is asking you to do something out in the world (gather or mine something, open or use "
+                "something, go somewhere or come to them, hunt or fight something, take or hand in a quest, group "
+                "up), put one tag at the very end of your reply: [request: what they want, in a few plain words]. "
+                "The tag is not spoken aloud. Ordinary talk gets no tag. {1}\n",
+                player->GetName(),
+                requestMode == 2 ? "You answer to " + player->GetName() +
+                                       ": agree to what they ask, if it is something you can do out in the world."
+                                 : std::string("Agree or decline as your character would; what you actually do "
+                                               "is decided separately."));
+
         OllamaChatRequest request;
         request.botGuid     = bot->GetGUID().GetRawValue();
         request.targetGuid  = senderGuid;
@@ -1761,6 +1837,7 @@ void PlayerBotChatHandler::ProcessChat(Player* player, uint32_t /*type*/, uint32
                            ? OllamaRequestKind::RoleplayReply
                            : OllamaRequestKind::ChatReply;
         request.triggerBotReplies = (sourceLocal != SRC_WHISPER_LOCAL);
+        request.autopilotRequests = requestMode != 0;
         request.recordHistory     = !senderIsBot;
         request.updateSentiment   = !senderIsBot && g_EnableSentimentTracking;
 
@@ -1866,7 +1943,9 @@ static bool IsBotEligibleForChatChannelLocal(Player* bot, Player* player, ChatCh
             threshold = g_SayDistance;
             if (threshold > 0.0f)
             {
-                if (!bot->IsInWorld() || !player->IsInWorld())
+                // Same map *instance*: a bot at the same spot in another
+                // copy of a dungeon is on another map thread.
+                if (!bot->IsInWorld() || !player->IsInWorld() || bot->GetMap() != player->GetMap())
                     return false;
                     
                 float distance = bot->GetDistance(player);
@@ -1876,7 +1955,7 @@ static bool IsBotEligibleForChatChannelLocal(Player* bot, Player* player, ChatCh
             
         case SRC_YELL_LOCAL:   
             threshold = g_YellDistance;
-            return (threshold > 0.0f && player->GetDistance(bot) <= threshold);
+            return (threshold > 0.0f && bot->GetMap() == player->GetMap() && player->GetDistance(bot) <= threshold);
             
         case SRC_GUILD_LOCAL:
         case SRC_OFFICER_LOCAL:
@@ -2025,6 +2104,10 @@ std::string GenerateBotPrompt(Player* bot, std::string playerMessage, Player* pl
     // What this bot remembers, and how it feels about people. Bounded by
     // their own token budgets, so this cannot grow the prompt without limit.
     prompt += Memory_BuildPromptSection(bot, player);
+
+    // An autopilot bot knows its own plans: "what are you doing?" gets the
+    // planner's answer, not a guess.
+    prompt += Autopilot_ChatContext(bot);
 
     // Race and class as a voice rather than as a stat line.
     prompt += Roleplay_BuildVoicePrompt(bot);

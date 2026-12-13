@@ -1,6 +1,10 @@
 #include "mod-ollama-chat_random.h"
+#include "mod-ollama-chat_monitor.h"
+#include "mod-ollama-chat_buffs.h"
+#include "mod-ollama-chat_autopilot.h"
 #include "mod-ollama-chat_config.h"
 #include "mod-ollama-chat_dispatch.h"
+#include "mod-ollama-chat_events.h"
 #include "mod-ollama-chat_governor.h"
 #include "mod-ollama-chat_handler.h"
 #include "mod-ollama-chat_personality.h"
@@ -186,6 +190,7 @@ namespace
         }
 
         prompt += Memory_BuildPromptSection(bot, nullptr);
+        prompt += Autopilot_ChatContext(bot);
         prompt += Roleplay_BuildVoicePrompt(bot);
         prompt += Expression_BuildGesturePrompt();
 
@@ -205,13 +210,22 @@ OllamaBotRandomChatter::OllamaBotRandomChatter() : WorldScript("OllamaBotRandomC
 
 void OllamaBotRandomChatter::OnUpdate(uint32 diff)
 {
+    // Before the master switch: with the module turned off, autopilot still
+    // has to hand its bots back to playerbots and flush its diary.
+    Autopilot_Update(diff);
+    Monitor_Update(diff);
+
     if (!g_Enable)
         return;
+
+    Events_Update();               // guild events queued by map-thread hooks
+    OllamaChat_UpdateBotLines();   // bots' say and yell lines, likewise
 
     // The module's world tick. These run before any feature toggle can return
     // early, because pending replies still have to be delivered even when
     // random chatter itself is switched off.
     OllamaDispatch_Update(diff);
+    Buffs_Update(diff);
 
     static uint32 maintenanceTimer = 0;
     if (maintenanceTimer <= diff)
@@ -394,4 +408,11 @@ void OllamaBotRandomChatter::HandleRandomChatter()
 
         reschedule();
     }
+}
+
+time_t OllamaRandomChatter_NextTime(ObjectGuid botGuid)
+{
+    std::lock_guard<std::mutex> lock(g_scheduleMutex);
+    auto it = g_nextRandomChatTime.find(botGuid.GetRawValue());
+    return it == g_nextRandomChatTime.end() ? 0 : it->second;
 }

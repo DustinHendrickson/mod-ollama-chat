@@ -151,7 +151,7 @@ OllamaChat.Model = llama3.2:1b
 # OllamaChat.NumPredict
 #     Description: Maximum number of tokens to generate in Ollama responses.
 #     0 = unlimited. Only set if you want a hard cap.
-#     Default: 100
+#     Default: 0
 #
 #     IMPORTANT: this cap covers reasoning AND the reply. On a reasoning model
 #     (gpt-oss, deepseek-r1, qwen3 thinking builds) the reasoning is emitted
@@ -167,7 +167,7 @@ OllamaChat.Model = llama3.2:1b
 #     |     50     |   ~35–38      | Slightly longer reply            |
 #     |     75     |   ~50–60      | Long quest/lore text             |
 #     |    100+    |   70–80+      | Multi-paragraph (not typical)    |
-OllamaChat.NumPredict = 100
+OllamaChat.NumPredict = 0
 
 # OllamaChat.ReasoningTokenReserve
 #     Description: Extra num_predict headroom added when reasoning tokens are
@@ -2001,3 +2001,804 @@ OllamaChat.PresencePenalty = -1000
 #   Default: -1000
 OllamaChat.FrequencyPenalty = -1000
 
+
+###############################################################################
+#
+#   OLLAMA CHAT - AUTOPILOT (EXPERIMENTAL)
+#
+#   Makes the LLM the master of selected playerbots. The LLM decides who each
+#   character is (it writes the bot's identity: playstyle, outlook, what it
+#   loves, what bores and tempts it), what it is working toward (measurable
+#   goals), and what it does about it -- and gives the orders a player would
+#   whisper to their own bot: switch strategies ("nc +grind", "co +flee"),
+#   work on a quest, go train, repair and sell junk, spend talents, put on
+#   better gear, walk to another zone, queue for a dungeon. Playerbots' own
+#   AI carries the orders out.
+#
+#   The code decides nothing about behaviour. It reports facts to the LLM
+#   (quest log, nearby services, zones for the level, progress, rewards,
+#   deaths, what its last orders did) and runs the orders. When the LLM
+#   cannot be asked (budget spent, nobody nearby, provider down), a bot keeps
+#   doing what it was last told.
+#
+#   Requires:
+#     - OllamaChat.Enable = 1
+#     - the tables in data/sql/characters/base/2026_10_05_autopilot.sql
+#       (a table from an earlier draft is migrated at startup)
+#
+#   Enrolled bots carry the `autopilot` playerbots strategy (visible in
+#   `nc ?`). It is a marker that mirrors enrollment. Enrollment lives in the
+#   mod_ollama_chat_autopilot table, because playerbots resets wipe strategies
+#   all the time; autopilot adds the marker back, and puts the LLM's
+#   strategies back with it. For the same reason `nc -autopilot` cannot
+#   unenroll a bot: use `.ollama autopilot off <bot>`.
+#
+#   Commands (GM):
+#     .ollama autopilot status [bot]          overview, or one bot in detail
+#     .ollama autopilot preview               dry-run the selection rules
+#     .ollama autopilot on|off <bot>          force a bot on or off
+#     .ollama autopilot rules <bot>           hand the bot back to the rules
+#     .ollama autopilot history <bot> [n]     the bot's diary
+#     .ollama autopilot identity <bot> [clear]  show it, or have the LLM rewrite it
+#     .ollama autopilot goal <bot> [kind target|clear]  show, set or clear the goal
+#     .ollama autopilot replan <bot>          ask the LLM now
+#
+###############################################################################
+
+#    OllamaChat.Autopilot.Enable
+#        Master switch.
+#        Default: 0
+OllamaChat.Autopilot.Enable = 0
+
+#    OllamaChat.Autopilot.Debug
+#        Log enrollment, every plan and every refusal to module.ollamachat.
+#        Default: 0
+OllamaChat.Autopilot.Debug = 0
+
+# ----------------------------------------------
+# Selection: which bots the LLM runs
+# ----------------------------------------------
+#
+# A bot is enrolled when any include rule matches and no exclude rule does.
+# The rules are checked once when a bot logs in and again on `.ollama reload`,
+# never per tick. A GM's `.ollama autopilot on|off` always overrides them.
+# Run `.ollama autopilot preview` to see what the current rules would select.
+
+#    OllamaChat.Autopilot.Select.RandomBotPercent
+#        Share of random bots to enroll, 0-100. The choice is a stable hash of
+#        the character, so the same bots stay selected across restarts, and
+#        raising the percent only ever adds bots.
+#        Default: 0
+OllamaChat.Autopilot.Select.RandomBotPercent = 0
+
+#    OllamaChat.Autopilot.Select.RealPlayerGuilds
+#        Enroll every bot in a guild that has a human member, online or not.
+#        A human's own alt bots count as human members, because the account
+#        is theirs. These bots ignore the level band and do not count against
+#        MaxEnrolled, so a player's guild is always alive. The guild list is
+#        refreshed every RealPlayerGuildRefreshMinutes; a human logging in or
+#        joining a guild takes effect at once. Pair with RealPlayerGuildTier
+#        to decide how much LLM time they get.
+#        Default: 0
+OllamaChat.Autopilot.Select.RealPlayerGuilds = 0
+
+#    OllamaChat.Autopilot.RealPlayerGuildRefreshMinutes
+#        How often to re-read which guilds have a human member (one async
+#        query over guild_member).
+#        Default: 10
+OllamaChat.Autopilot.RealPlayerGuildRefreshMinutes = 10
+
+#    OllamaChat.Autopilot.Select.AltBots
+#        Enroll non-random bots (alts and addclass bots). These usually have a
+#        human master already, so the default leaves them alone.
+#        Default: 0
+OllamaChat.Autopilot.Select.AltBots = 0
+
+#    OllamaChat.Autopilot.Select.Guilds
+#        Comma-separated guild ids whose bot members are enrolled.
+#        Default: "" (none)
+OllamaChat.Autopilot.Select.Guilds = ""
+
+#    OllamaChat.Autopilot.Select.Accounts
+#        Comma-separated account ids whose bots are enrolled.
+#        Default: "" (none)
+OllamaChat.Autopilot.Select.Accounts = ""
+
+#    OllamaChat.Autopilot.Select.Include
+#    OllamaChat.Autopilot.Select.Exclude
+#        Comma-separated character names. Include always enrolls (it ignores
+#        the level band); Exclude always wins over every rule above. Neither
+#        overrides a GM's on/off.
+#        Default: "" (none)
+OllamaChat.Autopilot.Select.Include = ""
+OllamaChat.Autopilot.Select.Exclude = ""
+
+#    OllamaChat.Autopilot.Select.MinLevel
+#    OllamaChat.Autopilot.Select.MaxLevel
+#        Level band for the guild, account, random and alt rules. A bot that
+#        levels out of the band is unenrolled at its next login; its identity
+#        and history are kept for when it comes back.
+#        Default: 1 and 80
+OllamaChat.Autopilot.Select.MinLevel = 1
+OllamaChat.Autopilot.Select.MaxLevel = 80
+
+#    OllamaChat.Autopilot.AllowMasterEnroll
+#        Let a bot's master enroll it by whispering `nc +autopilot`. Once
+#        granted it is sticky; use `.ollama autopilot off <bot>` to undo it.
+#        With 0, the marker is removed again if a master adds it.
+#        Default: 1
+OllamaChat.Autopilot.AllowMasterEnroll = 1
+
+#    OllamaChat.Autopilot.MaxEnrolled
+#        Upper bound on bots enrolled by the guild, account, random and alt
+#        rules. Bots that are already enrolled keep their place, so the set
+#        does not churn. Hand-picked bots (GM command, Include, master, a
+#        human's guild) do not count against it. 0 = no cap.
+#        Deleted characters give their place back: their rows and history are
+#        removed when the character is deleted, and a sweep at startup and
+#        every hour catches deletions made outside the game (playerbots'
+#        random-bot reset deletes with raw SQL).
+#        Default: 0
+OllamaChat.Autopilot.MaxEnrolled = 0
+
+# ----------------------------------------------
+# What the LLM may order
+# ----------------------------------------------
+#
+# The LLM is the bot's controller. Playerbots' own overhead controllers --
+# `new rpg`, the older `rpg` wanderer and the `travel` planner, which pick
+# destinations and activities by themselves -- are switched off while a bot
+# is on autopilot, and the LLM may not switch them back on. Without orders an
+# autopilot bot stands where it is and only does what its strategies make it
+# do around it (fight, loot, gather, accept quests from NPCs next to it).
+#
+# The LLM's orders are playerbots chat commands, run through the bot's own
+# command handling with the bot itself as the sender -- exactly as if its
+# master had whispered them. Strategy changes (nc / co) go straight to the
+# bot's strategy engine instead, so they are not saved into playerbots' own
+# store as if a master had made them.
+#
+# Getting somewhere is autopilot's own:
+#   goto <service>     the nearest friendly repair, vendor, trainer,
+#                      profession trainer, inn, flightmaster, bank or auction
+#                      house on this continent. On arrival it repairs and
+#                      sells junk, learns every spell it can afford, makes the
+#                      inn its home or learns the flight point. A bank or
+#                      auction house is only walked to (`bank <item>` works
+#                      at a bank; `ah look|sell|buy` at an auction house)
+#   goto zone <name>   any zone in the world. The bot walks, takes a flight
+#                      master when that saves real distance, and takes boats,
+#                      zeppelins and portals between continents.
+#                      A sub-area name (Goldshire) goes to its zone; a zone
+#                      with no friendly town goes to one of its graveyards.
+#   goto hunt          the nearest group of ordinary monsters of the bot's
+#                      level hostile to it (grind only fights what is right
+#                      around the bot)
+#   quest <id>         to where the quest's objective is (the nearest spawn
+#                      of a creature it still needs, or the quest's map
+#                      marker); once complete, to the NPC who takes it in,
+#                      and turn it in
+#
+# Where they apply:
+#   while the bot is its own (not in a human's group, not following a bot
+#     group's leader, not in an instance or battleground): every order.
+#   otherwise: only co (combat) orders. Entering a group or an instance puts
+#     the bot's out-of-combat strategies back to what it had before
+#     autopilot, and ends the trip under way; leaving puts the LLM's back.
+# When a bot is unenrolled, it is handed back exactly as it was before
+# autopilot changed anything (recorded once and kept in the database),
+# controllers included.
+
+#    OllamaChat.Autopilot.DeniedCommands
+#        Orders the LLM may never give, by leading words: "nc" denies every
+#        out-of-combat strategy change, "nc +pvp" only that one. The default
+#        blocks logging out, resets, destroying items, teleports, summons,
+#        mail, cheats, debug, raw actions (do / d), playerbots' own "leave"
+#        (autopilot's `group leave` is separate and allowed), releasing the
+#        spirit, guild management and playerbots' own rpg
+#        commands.
+#        Default: "logout,reset,destroy,teleport,summon,cheat,debug,cdebug,wipe,sendmail,mail,hire,give leader,guild remove,guild demote,guild promote,guild leave,log,d,do,release,leave,rpg"
+OllamaChat.Autopilot.DeniedCommands = "logout,reset,destroy,teleport,summon,cheat,debug,cdebug,wipe,sendmail,mail,hire,give leader,guild remove,guild demote,guild promote,guild leave,log,d,do,release,leave,rpg"
+
+#    OllamaChat.Autopilot.CommandReference
+#        What the LLM is told it can order. Empty = the built-in reference
+#        (the useful strategies, the autopilot orders above, and talents,
+#        s gray, repair, follow, stay; autogear is refused under NoHandouts). Use \n for new lines.
+#        Anything you list here must still pass DeniedCommands.
+#        Default: ""
+OllamaChat.Autopilot.CommandReference = ""
+
+#    OllamaChat.Autopilot.Control
+#        Run the LLM's orders at all. 0 = diary only: bots are selected and
+#        recorded, the LLM is not asked, and anything autopilot changed
+#        earlier is handed back to playerbots.
+#        Default: 1
+OllamaChat.Autopilot.Control = 1
+
+#    OllamaChat.Autopilot.Groups
+#        The model decides who an enrolled bot groups with. Its prompt lists
+#        people of its faction nearby (real players, bots, bots on autopilot),
+#        its group with each member's quests, an invite waiting for it, and
+#        recent whispers both ways. It can whisper someone (to ask first),
+#        invite, accept or decline an invite, leave, and share a quest with
+#        the group. Playerbots' own accepting of invites, inviting nearby
+#        players and guildmates, and leaving a far-away group are switched off
+#        for enrolled bots. A bot that leads keeps doing what the model says,
+#        waiting for members who fall behind; members of a bot's group follow
+#        their leader and fight alongside. With Llm.Enable = 0 playerbots
+#        keeps handling invites, since the model could not answer them.
+#        0: playerbots handles grouping as before, and group orders are refused.
+#        Default: 1
+OllamaChat.Autopilot.Groups = 1
+
+#    OllamaChat.Autopilot.PlayerRequests
+#        Real players can ask an autopilot bot to do things by talking to it
+#        (whisper, or speak to it by name or in its small group): "go pick
+#        that Silverleaf", "mine that copper", "open the crate", "come here",
+#        "help me kill the wolves", "group up". The chat model answers as
+#        usual and also marks what was asked; the request is shown to the
+#        autopilot planner, which is asked again within seconds and turns it
+#        into orders (open <node>, goto <you>, quest <id>, group invite...).
+#        Every order still goes through DeniedCommands and NoHandouts.
+#          0  off: chat never affects what the bot does
+#          1  the character decides: it may agree or decline, in character,
+#             weighing it against its own plans (default)
+#          2  obey: requests from accounts at or above ObeySecurity are
+#             carried out ahead of the bot's own plans; anyone below is
+#             treated as in 1
+#        Needs OllamaChat.Enable (the chat side) and Llm.Enable.
+#        Default: 1
+OllamaChat.Autopilot.PlayerRequests = 1
+
+#    OllamaChat.Autopilot.PlayerRequests.ObeySecurity
+#        With PlayerRequests = 2: the lowest account security level whose
+#        requests are obeyed: 0 every player, 1 moderators, 2 game masters,
+#        3 administrators.
+#        At 0, any player can command any autopilot bot, someone's alt
+#        included, within what its orders allow: selling its things,
+#        abandoning quests, leaving a group, travelling across the world.
+#        Denied orders stay denied. On a public realm, use 2 or 3; 0 suits
+#        a private server or a selfbot setup.
+#        Default: 0
+OllamaChat.Autopilot.PlayerRequests.ObeySecurity = 0
+
+#    OllamaChat.Autopilot.WithRealPlayer
+#        In a group with a real player:
+#          0 = hands off entirely
+#          1 = combat orders only; the player leads
+#        Default: 1
+OllamaChat.Autopilot.WithRealPlayer = 1
+
+#    OllamaChat.Autopilot.QuickReplanSeconds
+#        When a trip ends (arrived, trained, turned in, or failed), the bot
+#        has nothing to do until the LLM gives it more. It may ask again this
+#        many seconds after its last plan, instead of waiting out the usual
+#        interval. Still within the hourly budget.
+#        Default: 60
+OllamaChat.Autopilot.QuickReplanSeconds = 60
+
+# ----------------------------------------------
+# Travel
+# ----------------------------------------------
+
+#    OllamaChat.Autopilot.Travel.Flights
+#        Let trips use flight masters. A flight is taken when walking to the
+#        flight master and from the landing is clearly shorter than walking
+#        the whole way, and the bot can pay for it; otherwise it walks.
+#        Only flight points the bot has discovered are used, as for a player
+#        (or all of them when playerbots gives the bot its taxi cheat). Like a
+#        player, a bot picks up a flight point whenever it passes within 30
+#        yards of a friendly flight master, so its network fills in as it
+#        travels; `goto flightmaster` fetches one on purpose.
+#        Default: 1
+OllamaChat.Autopilot.Travel.Flights = 1
+
+#    OllamaChat.Autopilot.Travel.FlightMinYards
+#        Trips shorter than this are always walked.
+#        Default: 700
+OllamaChat.Autopilot.Travel.FlightMinYards = 700
+
+#    OllamaChat.Autopilot.Travel.BoatWaitMinutes
+#        Crossings between continents are found at startup: boats and
+#        zeppelins from the server's transports, the Dark Portal from its area
+#        triggers, and city portals (Shattrath, Dalaran, the Silvermoon orb)
+#        from gameobjects that cast a teleport. A dock or portal belonging to
+#        the other faction is never used (no Alliance bot at a Horde zeppelin
+#        tower); neutral ports are open to both. Several crossings are chained
+#        when needed. This is how long a bot waits at a dock before giving up
+#        on that crossing.
+#        Default: 20
+OllamaChat.Autopilot.Travel.BoatWaitMinutes = 20
+
+#    OllamaChat.Autopilot.Travel.RideMaxMinutes
+#        How long a bot stays aboard before giving up on reaching the far
+#        dock (a ship that never docks there, a route that loops).
+#        Default: 40
+OllamaChat.Autopilot.Travel.RideMaxMinutes = 40
+
+#    OllamaChat.Autopilot.Travel.StuckSeconds
+#        A walk with no real progress for this long is rebuilt from where the
+#        bot stands (twice), then given up on, and the LLM is told.
+#        Default: 45
+OllamaChat.Autopilot.Travel.StuckSeconds = 45
+
+#    OllamaChat.Autopilot.NoTeleport
+#        Make autopilot random bots travel the old-fashioned way. Playerbots
+#        normally teleports random bots every hour or so to a spot for their
+#        level, and straight after a death instead of a corpse run. With this
+#        on, for enrolled bots:
+#          - the periodic teleport is pushed back, every hour
+#          - a dead bot releases, walks its ghost back to its body along a
+#            navmesh route and reclaims it; after CorpseRunMinutes it takes
+#            the spirit healer's resurrection, as a player would
+#        With NoHandouts, playerbots' level-up teleport (AutoTeleportForLevel)
+#        is dropped for enrolled bots too; without it, turn that setting off in
+#        playerbots.conf for full coverage (the log warns at startup).
+#        Has no effect on alts, which playerbots does not teleport.
+#        Default: 1
+OllamaChat.Autopilot.NoTeleport = 1
+
+#    OllamaChat.Autopilot.CorpseRunMinutes
+#        How long a dead autopilot bot may take to run back to its body before
+#        it takes the spirit healer's resurrection instead (resurrection
+#        sickness and durability loss, as for a player).
+#        Default: 10
+OllamaChat.Autopilot.CorpseRunMinutes = 10
+
+#    OllamaChat.Autopilot.QuestHuntMinutes
+#        A quest order with something still needed does not end on arrival:
+#        the bot works the objective, nearest need first -- creatures to kill
+#        (through playerbots' own prioritized targets, so its combat AI fights
+#        them), objects the quest says to use (used as the client does), and
+#        the creatures and objects that give its items (opened by playerbots'
+#        looting, so keep loot on) -- moving on to where more are when none
+#        are around, until the objective is done or this many minutes pass. The model hears the
+#        count either way. 0 = end on arrival, as before.
+#        Default: 20
+OllamaChat.Autopilot.QuestHuntMinutes = 20
+
+#    OllamaChat.Autopilot.NoRandomize
+#        Hold playerbots' periodic re-roll of autopilot random bots. It
+#        re-gears them and, below level 3 or at the level cap, rolls them a
+#        new level somewhere else -- undoing whatever the LLM was working on.
+#        Held from startup, before any bot logs in. Also keeps enrolled bots
+#        out of playerbots' level-bracket re-rolls (AiPlayerbot.LevelBrackets,
+#        with its IgnoreFriendListed on), which skip friend-listed bots: each enrolled bot
+#        gets a character_social row owned by guid 0 (no character, so on
+#        nobody's list) with the note "ollama autopilot".
+#        Default: 1
+OllamaChat.Autopilot.NoRandomize = 1
+
+#    OllamaChat.Autopilot.NoHandouts
+#        Enrolled bots earn what they have, like players: what they loot, buy,
+#        are rewarded and train for. Playerbots hands random bots things
+#        outside any strategy; with this on, for enrolled bots only:
+#          - level-up maintenance is dropped (free talents, trainer and quest
+#            spells, skills, consumables, gear upgrade, level-up teleport)
+#          - its background re-roll and refresh path is dropped (bags emptied,
+#            money set, free consumables)
+#          - the dungeon-finder accept that refreshes a bot queued alone is
+#            dropped; autopilot accepts the group itself
+#          - death on its own in the open world: no free full repair on
+#            release and no sickness-free spirit healer; autopilot releases
+#            like the client and runs to the body (see CorpseRunMinutes), and
+#            the five-death re-roll revive never comes
+#          - the taxi cheat is taken away: flights only between flight points
+#            the bot has discovered
+#          - the orders maintenance, autogear and bis (free gear and supplies)
+#            are refused
+#        Global playerbots cheats (AiPlayerbot.BotCheats, e.g. "food" for free
+#        eating and drinking) cannot be lifted per bot; remove them there if
+#        you want that too.
+#        Default: 1
+OllamaChat.Autopilot.NoHandouts = 1
+
+#    OllamaChat.Autopilot.KeepOnline
+#        Keep enrolled random bots logged in. Playerbots logs a random bot out
+#        when its time online lapses and picks which random bots to log in
+#        afresh at every server start; with this on, enrolled ones stay online
+#        and are asked for at startup. Alts are not touched (their login is
+#        their owner's).
+#        Default: 1
+OllamaChat.Autopilot.KeepOnline = 1
+
+#    Running with no real players online (a selfbot, or an empty realm)
+#        Autopilot itself does not need a player nearby: the model is asked
+#        and the bot walks either way. Playerbots does. A bot with no real
+#        player near is idled for most of the time (AiPlayerbot.BotActiveAlone,
+#        10% by default, less under SmartScale): only urgent actions run, so it
+#        does not grind, loot, buff or fight back properly. A selfbot counts
+#        as a real player for this, but only in its own zone and within
+#        BotActiveAloneForceWhenInRadius. To keep every bot fully awake, set in
+#        playerbots.conf:
+#            AiPlayerbot.BotActiveAlone = 100
+#            AiPlayerbot.botActiveAloneSmartScale = 0
+#        (all bots active: the heaviest load), or the lighter
+#            AiPlayerbot.BotActiveAloneForceWhenInMap = 1
+#        (every bot on the same continent as a real player or selfbot). The
+#        monitor's Overview page shows "playerbots activity" per bot.
+
+#    OllamaChat.Autopilot.Route.QueriesPerVisit
+#        Long walks. A walk further than 60 yards follows a route built on
+#        the server's navmesh (mmaps), the way mod-city-siege routes its
+#        armies: a corridor for which way round obstacles to go, then
+#        ground-following legs, thinned to nodes the bot walks one at a
+#        time. The route is built a few hundred yards ahead of the bot as it
+#        walks, because navmesh tiles only load with their map grid. This is
+#        how many navmesh queries one visit may spend building it. Without
+#        mmaps, the bot walks straight at the destination.
+#        Default: 6
+OllamaChat.Autopilot.Route.QueriesPerVisit = 6
+
+#    OllamaChat.Autopilot.Route.NodeSpacing
+#        Yards between route nodes (8-60).
+#        Default: 28
+OllamaChat.Autopilot.Route.NodeSpacing = 28
+
+#    OllamaChat.Autopilot.Route.WaterCost
+#        Bots on this core already path with a strict filter: no steep
+#        slopes at all, no lava or slime, and water at 20 times the cost of
+#        ground, so they swim only when there is no reasonable way round.
+#        Autopilot never loosens it; this can only make water costlier
+#        (values above 20). Every path is also slope-checked, and a bot only
+#        ever moves along a real navmesh path. Long walks follow
+#        playerbots' road network (its travel nodes).
+#        Default: 20
+OllamaChat.Autopilot.Route.WaterCost = 20
+
+# ----------------------------------------------
+# When the LLM is asked, and the budget
+# ----------------------------------------------
+#
+# A bot asks for a new plan when the LLM's own "minutes" run out, when it has
+# no identity yet, or when something happens that warrants it (a level, a
+# goal done or stalled, an errand finished or failed, a walk that got stuck,
+# an alert, leaving a dungeon, battleground or group, landing after a
+# flight). How often it may ask depends on its tier:
+#   foreground  a real player is within ForegroundScope, or a guildmate is
+#               online: at most every DecisionIntervalMinutes
+#   background  a real player is within BackgroundScope: at most every
+#               BackgroundIntervalMinutes
+#   dormant     otherwise: not asked; it keeps its last orders until someone
+#               comes near. A new bot with no orders yet keeps playerbots'
+#               defaults except its overhead controllers (rpg, new rpg,
+#               travel), which are off for every enrolled bot: it grinds and
+#               loots where it stands until it is first asked.
+# Every plan spends one token from a shared hourly budget, and planning is
+# refused while the shared request queue is more than half full, so chat
+# replies always come first. `.ollama autopilot preview` estimates demand.
+
+#    OllamaChat.Autopilot.Llm.Enable
+#        Ask the LLM at all. 0 = bots keep whatever they last had (a bot that
+#        never had orders only grinds and loots where it stands), and
+#        playerbots handles group invites again.
+#        Default: 1
+OllamaChat.Autopilot.Llm.Enable = 1
+
+#    OllamaChat.Autopilot.LlmCallsPerHour
+#        Shared budget of plans per hour across all bots. Up to five minutes'
+#        worth may be spent in a burst; a quarter is kept for foreground bots.
+#        Default: 300
+OllamaChat.Autopilot.LlmCallsPerHour = 300
+
+#    OllamaChat.Autopilot.MaxConcurrentPlans
+#        Plans in flight at once.
+#        Default: 2
+OllamaChat.Autopilot.MaxConcurrentPlans = 2
+
+#    OllamaChat.Autopilot.DecisionIntervalMinutes
+#    OllamaChat.Autopilot.BackgroundIntervalMinutes
+#        Minimum minutes between routine plans for one foreground / background
+#        bot. A finished trip asks again within QuickReplanSeconds whatever
+#        the tier, and events (a level, a goal done or stalled, an alert,
+#        leaving a dungeon or group) may ask after 5 minutes. The LLM is the
+#        only thing steering an autopilot bot, so keep these short enough
+#        that a settled bot is looked at again in reasonable time.
+#        (BackgroundIntervalMinutes used to be called GoalRefreshMinutes; the
+#        old name is still read if the new one is not set.)
+#        Default: 15 and 30
+OllamaChat.Autopilot.DecisionIntervalMinutes = 15
+OllamaChat.Autopilot.BackgroundIntervalMinutes = 30
+
+#    OllamaChat.Autopilot.DefaultPlanMinutes
+#        How long a plan holds when the LLM does not say (5-180).
+#        Default: 30
+OllamaChat.Autopilot.DefaultPlanMinutes = 30
+
+#    OllamaChat.Autopilot.RequireRealPlayer
+#        1: a bot is asked only while a real player is around it (the scopes
+#        below); with nobody around it keeps its last orders.
+#        0: autopilot runs every enrolled bot whether or not anyone is
+#        online, each asked every DecisionIntervalMinutes. For a realm with
+#        no players or only a selfbot (a selfbot is not a real player).
+#        Raise LlmCallsPerHour and MaxConcurrentPlans to match.
+#        Default: 1
+OllamaChat.Autopilot.RequireRealPlayer = 1
+
+#    OllamaChat.Autopilot.ForegroundScope
+#    OllamaChat.Autopilot.BackgroundScope
+#        How far a real player's presence reaches:
+#          range   within ForegroundRange yards, same map
+#          zone    same zone
+#          map     same map / continent
+#          world   anywhere, as long as one real player is online
+#          always  every enrolled bot, even with nobody online
+#        Widen these to give the LLM to more bots, if you have the hardware
+#        or the API budget, and raise LlmCallsPerHour and MaxConcurrentPlans
+#        to match:
+#          Light (default):    zone / map
+#          Busy realm:         map / world
+#          Everyone thinks:    world / always   (or MinimumTier = background)
+#        Defaults: "zone" and "map"
+OllamaChat.Autopilot.ForegroundScope = "zone"
+OllamaChat.Autopilot.BackgroundScope = "map"
+
+#    OllamaChat.Autopilot.ForegroundRange
+#        Yards for ForegroundScope = range.
+#        Default: 100
+OllamaChat.Autopilot.ForegroundRange = 100
+
+#    OllamaChat.Autopilot.MinimumTier
+#        A floor for every enrolled bot: dormant, background or foreground.
+#        Default: "dormant"
+OllamaChat.Autopilot.MinimumTier = "dormant"
+
+#    OllamaChat.Autopilot.RealPlayerGuildTier
+#        A floor for bots in a guild with a human member (online or not).
+#        Their guildmates are always foreground while the human is online.
+#        Default: "background"
+OllamaChat.Autopilot.RealPlayerGuildTier = "background"
+
+#    OllamaChat.Autopilot.PlanTimeoutSeconds
+#        A plan that has not come back after this long is given up on.
+#        Default: 300
+OllamaChat.Autopilot.PlanTimeoutSeconds = 300
+
+#    OllamaChat.Autopilot.Model
+#        Model for planning. Empty = OllamaChat.Model. Uses the same Url,
+#        Provider and ApiKey.
+#        Default: ""
+OllamaChat.Autopilot.Model = ""
+
+#    OllamaChat.Autopilot.NumPredict
+#        Output token cap for a plan. 0 = unlimited (the Anthropic provider,
+#        which requires a cap, then uses 1024). If you set one, a plan needs
+#        several hundred tokens; the chat cap is far too small for one.
+#        Default: 0
+OllamaChat.Autopilot.NumPredict = 0
+
+#    OllamaChat.Autopilot.SystemPrompt
+#        System prompt for planning. Empty = a short built-in instruction to
+#        answer in JSON.
+#        Default: ""
+OllamaChat.Autopilot.SystemPrompt = ""
+
+#    OllamaChat.Autopilot.PromptTemplate
+#        The planning prompt. Empty = the built-in one, which puts the static
+#        instructions and command reference first so prompt caching works.
+#        Placeholders (replaced literally, so JSON braces need no escaping):
+#          {commands} {goal_kinds} {max_commands} {identity_rule}
+#          {bot_name} {bot_level} {bot_gender} {bot_race} {bot_class} {guild} {personality}
+#          {identity} {doing} {doing_minutes} {goal} {strategies}
+#          {activity} {errand} {concerns} {quests} {services} {zones}
+#          {results} {rewards} {decisions} {progress} {events} {temptations}
+#          {state} {memories}
+#        The reply is a JSON object with any of: identity {style, outlook,
+#        profile}, doing, commands ["...", "..."] (at most 8), minutes,
+#        goal {kind, target, text}, reason.
+#        Default: ""
+OllamaChat.Autopilot.PromptTemplate = ""
+
+# ----------------------------------------------
+# Goals
+# ----------------------------------------------
+#
+# The LLM sets one goal at a time as {kind, target, text}: reach_level,
+# reach_skill, earn_gold, explore_zone, complete_quests, run_dungeon, or free
+# (anything else; never marked done). The target is resolved against game
+# data and progress is measured from the bot itself, so "done" is a fact, not
+# the LLM's word. A finished goal, or one with no progress for
+# GoalStaleMinutes, asks the LLM again.
+
+#    OllamaChat.Autopilot.GoalStaleMinutes
+#        Minutes without measurable progress before a goal counts as stalled.
+#        0 = never.
+#        Default: 120
+OllamaChat.Autopilot.GoalStaleMinutes = 120
+
+# ----------------------------------------------
+# Alerts
+# ----------------------------------------------
+#
+# Self-preservation facts that ask the LLM early instead of at its next
+# scheduled look: a death streak, gear falling apart, full bags. The code does
+# nothing about them itself; the LLM is told what is wrong and decides (repair,
+# sell, move somewhere easier, take a break). Each kind then stays quiet for
+# CooldownMinutes, so a condition the bot cannot fix quickly does not burn the
+# budget. 0 disables a check.
+
+#    OllamaChat.Autopilot.Alert.Deaths
+#    OllamaChat.Autopilot.Alert.DeathWindowMinutes
+#        Default: 3 and 15
+OllamaChat.Autopilot.Alert.Deaths = 3
+OllamaChat.Autopilot.Alert.DeathWindowMinutes = 15
+
+#    OllamaChat.Autopilot.Alert.DurabilityPct
+#        Default: 20
+OllamaChat.Autopilot.Alert.DurabilityPct = 20
+
+#    OllamaChat.Autopilot.Alert.FreeBagSlots
+#        Default: 2
+OllamaChat.Autopilot.Alert.FreeBagSlots = 2
+
+#    OllamaChat.Autopilot.Alert.CooldownMinutes
+#        Default: 30
+OllamaChat.Autopilot.Alert.CooldownMinutes = 30
+
+#    OllamaChat.Autopilot.Alert.IdleMinutes
+#        Nothing but the LLM steers an autopilot bot, so one standing around
+#        -- no trip, no fight, not moving -- for this long has run out of
+#        orders, and the LLM is asked what next. Repeats every IdleMinutes
+#        while the bot stays idle (not on CooldownMinutes). A plan whose
+#        order failed with no trip under way is also asked again after
+#        QuickReplanSeconds. 0 disables the idle check.
+#        Default: 5
+OllamaChat.Autopilot.Alert.IdleMinutes = 5
+
+#    Two more alerts have no setting of their own. An invite waiting for the
+#    bot asks the model (again every 3 minutes while it waits; see Groups).
+#    An empty quest log while quests are on offer nearby asks it too (on
+#    CooldownMinutes; looked for at most every 5 minutes).
+
+# ----------------------------------------------
+# Diary and performance
+# ----------------------------------------------
+#
+# Autopilot looks after its bots in a "sweep": every SweepIntervalMs it checks
+# up to BotsPerSweep enrolled bots, taking turns. A check is the cheap
+# per-bot work -- putting the LLM's strategies back after a playerbots reset,
+# moving a trip along (next route point, boarding, stepping off), the
+# teleport and corpse-run holds, snapshots, and deciding whether it is time
+# to ask the LLM. The cap keeps the cost per tick the same with 25 bots or
+# 2500. Snapshots are staggered, and database writes are batched per flush.
+
+#    OllamaChat.Autopilot.SweepIntervalMs
+#        How often the sweep runs, in milliseconds. Minimum 100.
+#        Default: 1000
+OllamaChat.Autopilot.SweepIntervalMs = 1000
+
+#    OllamaChat.Autopilot.BotsPerSweep
+#        How many enrolled bots one sweep checks. With this many or fewer
+#        enrolled, every bot is checked every sweep. With more, each bot is
+#        checked every (enrolled / BotsPerSweep) sweeps -- 250 bots at the
+#        default is once every 10 seconds, so they react a little slower to
+#        things like arriving somewhere. Bots waiting at a dock or aboard a
+#        ship are checked every sweep regardless. Raise it if you enroll many
+#        bots and have CPU to spare; lower it if the world tick gets heavy.
+#        Default: 25
+OllamaChat.Autopilot.BotsPerSweep = 25
+
+#    OllamaChat.Autopilot.SnapshotIntervalMinutes
+#        Minutes between progress snapshots per enrolled bot (plus one on
+#        first enrollment, each level up, and logout). The prompt always reads
+#        the bot's live state; snapshots are the history behind it -- the
+#        trend the LLM sees (the last 12 make up that window, so 10 minutes
+#        is two hours) and the diary. Each is one small row, written in
+#        batches, and old ones are thinned (hourly after a day, daily after a
+#        week).
+#        Default: 10
+OllamaChat.Autopilot.SnapshotIntervalMinutes = 10
+
+#    OllamaChat.Autopilot.FlushIntervalSeconds
+#        Seconds between batched database writes. Minimum 5.
+#        Default: 60
+OllamaChat.Autopilot.FlushIntervalSeconds = 60
+
+#    OllamaChat.Autopilot.SnapshotRetention
+#        Hard cap on snapshots kept per bot. History is also thinned as it
+#        ages: every snapshot for a day, one per hour for a week, one per day
+#        after that. 0 = no cap.
+#        Default: 500
+OllamaChat.Autopilot.SnapshotRetention = 500
+
+#    OllamaChat.Autopilot.EventRetention
+#        Events kept per bot (newest first). 0 = no cap.
+#        Default: 300
+OllamaChat.Autopilot.EventRetention = 300
+
+###############################################################################
+#
+#   OLLAMA CHAT - MONITOR ADDON
+#
+# The OllamaMonitor client addon (addon/OllamaMonitor, copy it into
+# Interface/AddOns) shows every online autopilot bot, and for the one you
+# click: its live status, its trip and route, the model's last prompt and raw
+# reply, its chat replies (and why any were dropped), memories, relationships
+# and sentiment. It can follow a bot with your camera. Type /om in game.
+#
+# The addon talks to the server over addon whispers to yourself; nothing is
+# sent to other players.
+###############################################################################
+
+#    OllamaChat.Monitor.Enable
+#        Answer the OllamaMonitor addon. With 0 the addon reports that the
+#        monitor is turned off.
+#        Default: 1
+OllamaChat.Monitor.Enable = 1
+
+#    OllamaChat.Monitor.MinSecurity
+#        Lowest account security level that may use the monitor: 0 player,
+#        1 moderator, 2 gamemaster, 3 administrator. Its pages show prompts,
+#        memories and every bot's position, and "Teleport to" moves you, so
+#        keep it at GM level or above.
+#        Default: 3
+OllamaChat.Monitor.MinSecurity = 3
+
+###############################################################################
+#
+#   OLLAMA CHAT - PASSER-BY BUFFS
+#
+# The old-world courtesy: a stranger's Fortitude, Mark of the Wild or Arcane
+# Intellect as you run past. Bots out of combat buff friendly players near
+# them -- and, with BuffBots, other bots -- with the buffs their class knows,
+# unless they dislike the person (sentiment below MinSentiment). Sometimes
+# they wave.
+#
+# Buffs come from each bot's own spellbook: instant, long-lasting,
+# single-target ally buffs (stats, armour, resistances, attack power,
+# regeneration, health, Thorns). Self-only spells, group versions (Prayer of
+# ..., Gift of the Wild, Greater Blessings) and situational ones (Water
+# Walking, Amplify Magic) are never cast. A paladin gives one blessing per
+# person: Kings if it knows it, else Wisdom for mana users and Might for the
+# rest. Nobody is buffed over a buff they already have, mounted bots and bots
+# low on mana do not stop to buff, and a PvP-flagged player is only buffed by
+# a bot that is flagged too.
+###############################################################################
+
+#    OllamaChat.Buff.Enable
+#        Bots buff friendly passers-by.
+#        Default: 1
+OllamaChat.Buff.Enable = 1
+
+#    OllamaChat.Buff.Range
+#        How near (yards) someone must be to get a buff. 5 to 40.
+#        Default: 25
+OllamaChat.Buff.Range = 25
+
+#    OllamaChat.Buff.MinSentiment
+#        A bot does not buff someone it feels worse about than this
+#        (sentiment runs 0 hostile .. 1 friendly). With
+#        OllamaChat.EnableSentimentTracking off, everyone sits at
+#        OllamaChat.SentimentDefaultValue and is buffed.
+#        Default: 0.3
+OllamaChat.Buff.MinSentiment = 0.3
+
+#    OllamaChat.Buff.BuffBots
+#        Bots buff other bots too, not only real players. With 0, only real
+#        players get buffed.
+#        Default: 1
+OllamaChat.Buff.BuffBots = 1
+
+#    OllamaChat.Buff.MinIntervalSeconds
+#    OllamaChat.Buff.MaxIntervalSeconds
+#        After buffing someone, a bot waits a random time in this range before
+#        it buffs the next person, so a crowd is not buffed in one burst.
+#        Default: 8, 20
+OllamaChat.Buff.MinIntervalSeconds = 8
+OllamaChat.Buff.MaxIntervalSeconds = 20
+
+#    OllamaChat.Buff.MinManaPct
+#        A bot below this much mana keeps it for itself.
+#        Default: 40
+OllamaChat.Buff.MinManaPct = 40
+
+#    OllamaChat.Buff.WaveChance
+#        Percent chance the bot waves at whoever it just buffed.
+#        Default: 25
+OllamaChat.Buff.WaveChance = 25
+
+#    OllamaChat.Buff.BotsPerSecond
+#        Bots that look around for someone to buff, per second, taking turns.
+#        Keeps the cost flat however many bots are online.
+#        Default: 15
+OllamaChat.Buff.BotsPerSecond = 15

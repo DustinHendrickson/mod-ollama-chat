@@ -1,592 +1,769 @@
-<p align="center">
-  <img src="./icon.png" alt="Ollama Chat Module" title="Ollama Chat Module Icon">
-</p>
+<div align="center">
 
+<img src="./icon.png" alt="Ollama Chat Module" title="Ollama Chat Module" width="220">
 
-# AzerothCore + Playerbots Module: mod-ollama-chat
+<br>
 
+[![AzerothCore](https://img.shields.io/badge/AzerothCore-Playerbots%20fork-blue?style=flat-square)](https://github.com/liyunfan1223/azerothcore-wotlk)
+[![Client](https://img.shields.io/badge/client-WotLK%203.3.5a-c8952f?style=flat-square)](https://www.azerothcore.org/)
+[![Playerbots](https://img.shields.io/badge/requires-mod--playerbots-6f42c1?style=flat-square)](https://github.com/liyunfan1223/mod-playerbots)
+[![LLM](https://img.shields.io/badge/LLM-Ollama%20%C2%B7%20OpenAI%20%C2%B7%20Claude-111111?style=flat-square)](#using-other-llm-providers)
+[![Addon](https://img.shields.io/badge/client%20addon-included-a335ee?style=flat-square)](addon/OllamaMonitor/)
+[![License](https://img.shields.io/badge/license-AGPL--3.0-green?style=flat-square)](#license)
+
+### An [AzerothCore](https://www.azerothcore.org/) + [Playerbots](https://github.com/liyunfan1223/mod-playerbots) module for WotLK 3.3.5a
+
+**Bots that talk, remember and play.** In-character chat from a local or hosted language model,
+and an experimental autopilot that lets the model run a bot the way a player runs a character.
+
+[Overview](#overview) · [Features](#features) · [Autopilot](#autopilot) · [Monitor addon](#the-ollama-monitor-addon) · [Commands](#commands) · [Install](#installation) · [Configuration](#configuration) · [How it works](#how-it-works) · [Uninstall](#uninstall)
+
+<br>
+
+I build these as free, open source AzerothCore modules, and they stay free. If this one is
+useful to you, you can support the work:
+
+[![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-dustinhendrickson-ffdd00?style=flat-square&logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/dustinhendrickson)
+
+</div>
+
+---
 
 > [!CAUTION]
-> **LLM/AI Disclaimer:** Large Language Models (LLMs) such as those used by this module do not possess intelligence, reasoning, or true understanding. They generate text by predicting the most likely next word based on patterns in their training data—matching vectors, not thinking or comprehension. The quality and relevance of responses depend entirely on the model you use, its training data, and its configuration. Results may vary, and sometimes the output may be irrelevant, nonsensical, or simply not work as expected. This is a fundamental limitation of current AI and LLM technology. Use with realistic expectations.
+> **Language models do not understand anything.** They predict likely text from patterns in
+> their training data. How good the bots sound depends entirely on the model you run, its
+> training and your settings, and some replies will be off, odd or plain wrong. Use it with
+> realistic expectations.
 >
-> This module is also in development and can bog down your server due to the nature of running local LLM. Please proceed with this in mind.
+> - **It can load your server.** A local model needs real hardware, and every reply is a request.
+> - **Autopilot is experimental** and off by default. Try it on a few bots first.
+> - **Back up your characters database** before the first start. The module adds its own tables.
 
-> [!IMPORTANT]
-> To fully disable Playerbots normal chatter and random chatter that might interfere with this module, set the following settings in your `playerbots.conf`:
-> - `AiPlayerbot.EnableBroadcasts = 0` (disables loot/quest/kill broadcasts)
-> - `AiPlayerbot.RandomBotTalk = 0` (disables random talking in say/yell/general channels)
-> - `AiPlayerbot.RandomBotEmote = 0` (disables random emoting)
-> - `AiPlayerbot.RandomBotSuggestDungeons = 0` (disables dungeon suggestions)
-> - `AiPlayerbot.EnableGreet = 0` (disables greeting when invited)
-> - `AiPlayerbot.GuildFeedback = 0` (disables guild event chatting)
-> - `AiPlayerbot.RandomBotSayWithoutMaster = 0` (disables bots talking without a master)
+---
 
 ## Overview
 
-***mod-ollama-chat*** is an AzerothCore module that enhances the Player Bots module by integrating external language model (LLM) support via the Ollama API. This module enables player bots to generate dynamic, in-character chat responses using advanced natural language processing locally on your computer (or remotely hosted). Bots are enriched with personality traits, random chatter triggers, and context-aware replies that mimic the language and lore of World of Warcraft.
+mod-ollama-chat connects Playerbots to a language model through the Ollama API (or an OpenAI- or
+Claude-compatible service). It does two things, and you can use either on its own:
+
+|                    | **Chat**                                                           | **Autopilot** (experimental)                                         |
+| ------------------ | ------------------------------------------------------------------ | -------------------------------------------------------------------- |
+| What it does       | Bots answer players and each other in character                    | The model runs selected bots: who they are, what they want, what next |
+| Who decides        | The model writes each line; code picks who answers and paces it    | The model gives the orders; code reports facts and carries them out  |
+| What it knows      | Who is talking, where, the bot's personality, memories and mood    | The bot's quests, gear, money, surroundings, group, history          |
+| Together           | Chat knows the bot's plans, and players can ask it to do things    | Requests from chat reach the planner, which decides what to do       |
+| Switch             | `OllamaChat.Enable`                                                | `OllamaChat.Autopilot.Enable`                                        |
+
+> [!IMPORTANT]
+> To stop Playerbots' own chatter from talking over this module, set in `playerbots.conf`:
+> `AiPlayerbot.EnableBroadcasts = 0`, `AiPlayerbot.RandomBotTalk = 0`,
+> `AiPlayerbot.RandomBotEmote = 0`, `AiPlayerbot.RandomBotSuggestDungeons = 0`,
+> `AiPlayerbot.EnableGreet = 0`, `AiPlayerbot.GuildFeedback = 0` and
+> `AiPlayerbot.RandomBotSayWithoutMaster = 0`.
+
+---
 
 ## Features
 
-- **Ollama LLM Integration:**  
-  Bots generate chat responses by querying an external Ollama API endpoint. This enables natural and contextually appropriate in-game dialogue.
+### Chat
 
-- **Other LLM Providers:**  
-  Not limited to Ollama. Set `OllamaChat.Provider` to `openai` for anything that speaks the OpenAI Chat Completions format (OpenAI, OpenRouter, Groq, Mistral, DeepSeek, xAI, Gemini, LM Studio, vLLM, llama.cpp) or to `anthropic` for Claude. See [Using Other LLM Providers](#using-other-llm-providers-openai-openrouter-claude).
+- **Any model.** Ollama by default; `OllamaChat.Provider` also speaks the OpenAI Chat Completions
+  format (OpenAI, OpenRouter, Groq, Mistral, DeepSeek, xAI, Gemini, LM Studio, vLLM, llama.cpp) and
+  the Anthropic Messages API (Claude). See [Using other LLM providers](#using-other-llm-providers).
+- **Context-aware replies.** Every prompt carries who is talking: class, race, role, faction, guild,
+  level, zone, group, gold and what is around them, plus a WoW lore sheet so replies use the right
+  names and terms from Vanilla through Wrath.
+- **Personalities.** Each bot can get a personality (Gamer, Roleplayer, Trickster, ...) that shapes
+  how it talks. Packs can be added and reloaded live; see [Personality packs](#personality-packs).
+- **Random and event chatter.** Bots start conversations when a real player is near, and comment on
+  what happens: quests done, rare loot, deaths, PvP kills, level-ups, duels, new spells,
+  achievements.
+- **Party-only mode.** Optionally, bots answer real players only inside the same non-raid party.
+- **Command blacklist.** Lines that start with a Playerbots command are never answered.
+- **Never on the game thread.** Replies are generated on worker threads and delivered on the world
+  tick, so a slow model never stalls the server.
+- **Live reload.** `.ollama reload` (or `ollama reload` on the console) reloads the config and
+  personality packs without a restart.
 
-- **Player Bot Personalities:**  
-  When enabled, each bot is assigned a personality type (e.g., Gamer, Roleplayer, Trickster) that modifies its chat style. Personalities influence prompt generation and result in varied, immersive responses.
+### Conversation control
 
-- **Context-Aware Prompt Generation:**  
-  The module gathers extensive context about both the bot and the interacting player—including class, race, role, faction, guild, and more—to generate prompts for the LLM. A comprehensive WoW cheat sheet is appended to every prompt to ensure the LLM replies with accurate lore, terminology, and in-character language spanning Vanilla WoW, The Burning Crusade, and Wrath of the Lich King.
+Bot chat can run away in several different ways, so there are four independent brakes. All are
+configurable under the `CONVERSATION GOVERNOR` section of the config.
 
-- **Random Chatter:**  
-  Bots can periodically initiate random, environment-based chat when a real player is nearby. This feature adds an extra layer of immersion to the game world.
+| Brake | What it stops |
+|---|---|
+| **Chain depth + decay** | A bot replying to a bot replying to a bot. Each hop also lowers the reply chance, so chains lose energy before the hard ceiling. |
+| **The audience rule** | Bots holding conversations with nobody listening. Bots only reply to *other bots* while a real player has spoken in that channel recently. This does most of the work. |
+| **Cooldowns and rate limits** | One bot, or one crowd, taking over a channel. Per bot, per channel and server-wide. The global limit also caps your LLM spend. |
+| **Repetition scoring** | The same line twice, and the same *opening phrase* twice. Candidates are scored against the bot's own recent lines and the channel's recent traffic. |
 
-- **Chat Memory (Conversation History):**  
-  Bots now have configurable short-term chat memory. Recent conversations between each player and bot are stored and included as context in every LLM prompt, giving responses better context and continuity.
+If bots are looping, the setting to reach for first is
+`OllamaChat.BotConversation.RequireRecentHuman`.
 
-  Bots now recall your recent interactions—responses will reflect the last several lines of chat with each player.
+### What bots talk about
 
-- **Blacklist for Playerbot Commands:**  
-  A configurable blacklist prevents bots from responding to chat messages that start with common playerbot command prefixes, ensuring that administrative commands are not inadvertently processed. Additional commands can be appended via the configuration.
+Topics are chosen from weighted categories rather than uniformly, and each bot avoids whatever it
+used in its last few picks.
 
-- **Asynchronous Response Handling:**  
-  Chat responses are generated on separate threads to avoid blocking the main server loop, ensuring smooth server performance.
+| Category | Default weight | Examples |
+|---|---|---|
+| **People** | 30 | Nearby players by name, class and what they are doing; group members; guildmates online; something the bot just watched happen |
+| **World** | 30 | The nearest *interesting* creature (elite, rare, or a real threat, never a critter); named NPCs by role; landmarks; corpses; time of day |
+| **Activity** | 25 | Current quest objectives; danger; group needs (someone low, someone out of mana) |
+| **Self** | 15 | Spells, equipped items, bag space; the original topics, kept but demoted |
 
-- **Live Configuration & Personality Reload:**  
-  Reload the module’s config and personality packs in-game or from the server console, without restarting.
+**Witnessed-event memory.** Bots keep a short memory of what they saw happen near them: kills,
+deaths, level-ups, loot. That lets a bot comment on the fight you were both just in rather than
+reciting a fact about itself.
 
-- **Event-Based Chatter:**  
-  Player bots now comment on key in-game events such as quest completion, rare loot, deaths, PvP kills, leveling up, duels, learning spells, and achievements. Remarks are context-aware, immersive, and personality-driven, making the world feel much more alive.
+`OllamaChat.Snapshot.IncludeSpells` defaults to **0**. Listing every off-cooldown spell a bot knew
+put dozens of lines of the most quotable text in the prompt, which is why bots used to talk about
+their spellbook so much.
 
-- **Party-Only Bot Responses:**  
-  When enabled, bots will only respond to real player messages and events when they are in the same non-raid party. This helps reduce chat spam while maintaining full bot-to-bot communication within parties for immersive group interactions.
+### Memory and relationships
 
-- **Think Mode Support:**  
-  Bots can leverage LLM models that have reasoning/think modes. Enable internal reasoning for models that support it by setting `OllamaChat.ThinkModeEnableForModule = 1` in **mod-ollama-chat.conf**. When enabled, the API request includes the `think` flag and the bot omits all `thinking` responses from its final reply.
+Conversation history is a sliding window: once a line falls out of it, the bot has no idea it
+happened. Two mechanisms give bots continuity, both bounded so the prompt never grows without
+limit however long a character has been alive.
 
-- **Live Reload for Personalities and Settings:**  
-  Instantly reload all mod-ollama-chat configuration and personality packs in-game using the `.ollama reload` command with a GM level account or use `ollama reload` from the server console. No server restart required—updates to `.conf` or personality packs (`.sql` files) are applied immediately.
+- **Memory.** History builds up until it crosses a token budget. Then the model condenses it into a
+  few short narrator-style notes, each scored 1-10 for importance, and the raw history is cleared.
+  At prompt time the most important notes are picked within a smaller budget. A character slowly
+  gathers what mattered and forgets the small talk.
+- **Relationships.** When a name comes up often enough in a bot's history, the model writes (or
+  revises) a sentence on how the bot feels about that person, and it goes into future prompts.
+  Whoever the bot is talking to is always listed first.
+
+Both work in normal and roleplay mode, and complement the numeric sentiment score: sentiment is how
+warm the bot feels, these are *why*. Condensation and relationship writing are LLM calls too, run
+on the dispatcher with a stricter queue allowance than replies, so upkeep never crowds out live
+conversation. Requires `data/sql/characters/base/2026_08_29_memory_relationships.sql`; tune it
+under `LONG-TERM MEMORY AND RELATIONSHIPS`.
+
+| Setting | Default | Effect |
+|---|---|---|
+| `Memory.HistoryTokenLimit` | 1500 | How much history builds up before it is condensed |
+| `Memory.PromptTokenBudget` | 400 | Hard stop on how much of the prompt memories may use |
+| `Memory.MaxPerBot` | 40 | Notes kept per character; least important dropped first |
+| `Relationship.MentionThreshold` | 8 | How often a name must come up before an opinion is written |
+| `Relationship.MaxPerPrompt` | 3 | Relationships included per prompt |
+
+### Roleplay mode
+
+Off by default; turn it on with `OllamaChat.Roleplay.Enable`. Each race gets a speech register and
+cultural touchstones, and each class a worldview: what that character *notices*. A Tauren speaks
+slowly of the Earthmother; a Forsaken is dry and calls the living "breathers"; a priest sees wounds,
+a hunter reads tracks, a rogue counts exits.
+
+`OllamaChat.Roleplay.Strictness`:
+
+- **0**: flavour only. Voices colour the prompt; nothing else changes.
+- **1**: in character. Out-of-world words (`dps`, `nerf`, `patch`, ...) are rejected rather than
+  spoken, and faction attitude applies.
+- **2**: hard in character. In-world chatter lists replace the shipped ones, injuries and distances
+  are described rather than quoted as numbers, and think mode is used where the model supports it.
+
+`OllamaChat.Roleplay.CrossFactionGibberish` (on by default in roleplay mode) stops bots answering
+across factions in say and yell; the client shows those as gibberish anyway. Race and class voices
+can be overridden per server in the `mod_ollama_chat_voice` table without a rebuild.
+
+### Body language
+
+Replies come with movement, so they read as conversation rather than as a log line.
+
+- **Facing.** The bot turns to whoever it is answering, just before the line lands (not while
+  moving, casting, fighting, flying, on a transport or teleporting).
+- **Gestures.** The model may end a reply with `[emote:wave]`, `[emote:nod]` and the like. The tag
+  is stripped before the line is spoken; `*waves*` and a bare `/wave` are recognised too. Emotes go
+  through the client's own code path, so players see the animation and the "Bot waves at You."
+  text, with the right race and gender variant.
+- **Emote reactions.** Bots react when a player emotes at them: mirroring (a wave gets a wave),
+  countering (a flex gets a laugh) or answering in words. The first two cost no LLM call.
+
+### Passer-by buffs
+
+In the old world a stranger running past would often throw you a Power Word: Fortitude or a Mark of
+the Wild. Bots do the same. Out of combat, a bot buffs friendly players near it (and other bots,
+unless `OllamaChat.Buff.BuffBots` is 0) with the buffs its class knows, and sometimes waves. It
+won't buff someone whose sentiment is below `OllamaChat.Buff.MinSentiment`.
+
+Buffs come from each bot's own spellbook: only instant, long-lasting, single-target buffs for
+allies (Fortitude, Divine Spirit, Shadow Protection, Arcane Intellect, Mark of the Wild, Thorns and
+the paladin blessings). A paladin gives one blessing per person: Kings if it knows it, otherwise
+Wisdom for mana users and Might for everyone else. Bots never overwrite a buff someone has, don't
+stop to buff while mounted, low on mana, eating or casting, and only buff a PvP-flagged player if
+they are flagged too. Settings live under `OllamaChat.Buff.*`.
+
+### Personality packs
+
+Personality packs are collections of templates that define how bots roleplay. Name a pack
+`YYYY_MM_DD_personality_pack_NAME.sql` and put it in `data/sql/characters/updates/`; it is applied
+automatically at startup, with no manual import. Share and find packs on the
+[discussion board](https://github.com/DustinHendrickson/mod-ollama-chat/discussions). Personality
+commands are in [`PERSONALITY_COMMANDS.md`](PERSONALITY_COMMANDS.md); sentiment tracking is
+described in [`SENTIMENT_TRACKING_DOCUMENTATION.md`](SENTIMENT_TRACKING_DOCUMENTATION.md), and RAG
+lore retrieval in [`RAG_DOCUMENTATION.md`](RAG_DOCUMENTATION.md).
+
+### Think mode
+
+`OllamaChat.ThinkMode` takes `auto` (default), `on` or `off`. Under `auto` the module asks Ollama
+what the configured model can do and only sends `think` to a model that reports it. It then spends
+reasoning only where it changes the answer: off for short chat lines, on for sentiment analysis and
+strict roleplay replies.
+
+If a request is ever rejected for asking to think, the module remembers, logs it once and retries
+without it. `OllamaChat.ThinkMaxLatencyMs` backs think mode off for the session if it is too slow for
+chat. `.ollama reload` re-probes after you swap models. With a non-Ollama provider nothing is
+probed (that would be a billed request): `auto` never requests reasoning, and `on` requests it on
+every call and backs off for the session if the provider rejects it.
+
+---
+
+## Autopilot
+
+<div align="center">
+<img src="./autopilot.png" alt="Ollama Autopilot" title="Ollama Autopilot" width="360">
+</div>
+
+> [!WARNING]
+> Experimental and off by default. Try it on a few bots first.
+
+Autopilot makes the LLM the **controller** of selected bots. It decides who each character is,
+what it wants and what it does about it, then gives the orders a player would whisper to their own
+bot:
+
+```
+nc +grind,-quest          quest 783 reward 2   goto trainer
+goto zone Tanaris         talents spec arms    equip upgrade
+goto profession mining    goto vendor          b vendor
+goto Marshal McBride      open Silverleaf      group invite Bob
+```
+
+Playerbots' own overhead controllers (`new rpg`, the older `rpg` wanderer and the `travel` planner)
+are switched off while a bot is on autopilot, so nothing else picks where it goes or what it sets
+out to do. Playerbots' AI still fights, loots, gathers and casts.
+
+### A bot's evening
+
+```
+[plan]   "off to Tanaris to see the desert" for 60m [goto zone Tanaris]
+[order]  goto zone Tanaris -> on the way to Tanaris (another continent)
+[travel] boarded The Maiden's Fancy
+[travel] arrived in Kalimdor by The Maiden's Fancy
+[travel] took a flight to Gadgetzan, Tanaris
+[travel] landed at Gadgetzan, Tanaris
+[errand] arrived in Tanaris
+[plan]   "first, a proper bed" for 20m [goto inn]
+```
+
+Every line is in `.ollama autopilot history <bot>`.
+
+### What the LLM decides
+
+- **Identity.** On a bot's first plan the LLM writes who it is: its playstyle, its outlook
+  (*in-character*, casual *player* or *metagamer*), and what it loves, what bores it and what tempts
+  it. It can revise this later.
+- **Goals.** Reach a level, raise a profession, earn gold, visit a zone, finish quests, run
+  dungeons, or anything in its own words. Progress is measured from the bot, not taken on the
+  LLM's word.
+- **Orders.** Up to 8 per plan, run in order. Everything after a trip waits until the bot gets
+  there ("goto vendor, b vendor" buys at the vendor); strategy changes, group orders and whispers
+  apply at once. A new plan with a trip replaces orders still waiting.
+- **A player's choices.** Which quests to pick up, which reward to take, which professions to learn,
+  which talent spec to follow, what to buy and sell, who to group with.
+- **When to look again.** Each plan says how long it holds. When a trip ends the LLM is asked again
+  within a minute (`QuickReplanSeconds`), so the bot doesn't stand idle.
+
+### What the LLM sees
+
+- **The character:** level, gender, race, class, zone, gold, gear durability and free bag slots.
+- **Quests:** its log with ids. A finished quest says who takes it and where, and lists its reward
+  choices (kind, stats, usable or not). A quest that isn't for its class or race is marked.
+- **Quests on offer:** the quests it could take right now from friendly quest givers within 1200
+  yards (the core's own test: level, class, race, chain, not already done; grey ones left out),
+  nearest giver first. The order list says questing beats grinding.
+- **Training:** how many spells and ranks its class trainer has for it, and what they cost.
+- **Professions and talents:** skill levels, free primary profession slots; from level 10, unspent
+  points and the class's specs.
+- **Surroundings:** the nearest services, zones for its level, and what is worth acting on nearby:
+  bodies to loot or skin, herb and ore nodes (and whether it has the skill), chests, fishing pools,
+  crafting stations, and what it could craft from its bags.
+- **People:** players and bots of its faction nearby, its group with each member's quests, an invite
+  waiting, recent whispers both ways, and requests players made of it in chat.
+- **Feedback and history:** what each of its last orders did, its goal and progress, rewards in the
+  last hour, recent events and temptations (a dungeon just unlocked, an epic drop).
+
+The order list it is given is in `mod-ollama-chat_autopilot_commands.cpp`
+(`OllamaChat.Autopilot.CommandReference` replaces it). The monitor addon's Planner tab shows the full
+prompt.
+
+### What autopilot controls
+
+| Area | Orders | Where |
+|---|---|---|
+| Behaviours | `nc +x,-y` / `co +x,-y`: any Playerbots strategy except the overhead controllers (grind, quest, gather, loot, lfg, bg, pvp, flee, potions, aoe, ...) | Combat ones everywhere; the rest only while the bot is on its own |
+| Quests | `quest <id>` goes to the objective and works it, nearest need first: creatures to kill (kill-credit ones too), objects to use, friendly NPCs to speak to, and the creatures and objects that hold quest items. Chests, crates and plants are opened the way the client does it, with the opening or gathering spell, and emptied. With nothing in sight it moves to where more are, then explores (four legs of about 120 yards), until done or `QuestHuntMinutes` (20) pass. Then it goes to whoever takes it in and turns it in, through the client's reward handler so quest scripts run; `quest <id> reward <n>` picks the reward. `abandon <id>` drops one | On its own |
+| People | `goto <name>` walks up to an NPC and talks to them: finished quests are handed in and the quests they offer are taken. `goto <player>` walks to where that player stands | On its own |
+| Errands | `goto repair / vendor / trainer / inn / flightmaster` goes there and uses it: repairs and sells junk, learns every affordable class spell, sets the inn as home, learns the flight point. `goto profession <name>` learns that profession, its next rank and recipes. `goto bank / auction / mailbox` goes there; `bank <item>` stores items, and a mailbox is emptied | On its own |
+| Travel | `goto zone <name>`, anywhere in the world: walking, flight masters, boats, zeppelins and portals (the Dark Portal, city portals) as needed | On its own |
+| Hunting | `goto hunt` goes to the nearest monsters of its level, or explores to find some (six legs, spiralling out). `nc +grind` fights what is around it | On its own |
+| Groups | `whisper <name> <text>`, `group invite <name>`, `group accept`, `group decline`, `group leave`, `group share <quest id>`. Playerbots no longer invites, accepts or leaves groups for it. A bot that leads plans for everyone and waits for members who fall behind; members of a bot's group follow the leader and fight alongside. Leaving is allowed but discouraged unless its goals part ways (`OllamaChat.Autopilot.Groups`) | On its own |
+| Talking about it | Chat knows what autopilot knows: replies, random chatter and event comments include what the bot is doing, its aim, where it is headed, its quests, its group and what is around it, as its own plans. Ask "what are you up to?" and it answers with the planner's picture | Always |
+| Asking it to do things | Whisper it, or speak to it by name or in its group: "go pick that Silverleaf", "mine that vein", "open the crate", "come here", "invite me". The chat model answers and marks the request; the planner is asked again within seconds and turns it into orders. `OllamaChat.Autopilot.PlayerRequests`: `1` (default) the character decides and may decline; `2` it obeys accounts at or above `PlayerRequests.ObeySecurity`; `0` off. Denied orders stay denied | When asked |
+| Upkeep and money | `talents spec <name>`, `equip upgrade`, `e` / `use <item>`, `open items`; at a vendor `s gray` / `s vendor` / `s <item>`, `b vendor`, `repair` | On its own |
+| Auction house and mail | `ah look <item>`, `ah sell <item> [price each]`, `ah buy <item> [max price each]`, through the client's auction handlers (deposit and cut charged). Purchases and sales arrive by mail; `goto mailbox` collects them | On its own |
+| Professions | `nc +gather` picks herbs and mines ore as it passes. `nc +loot` loots and skins. `nc +master fishing` fishes. `open <object>` walks to a node, chest or object and opens or uses it. `craft <recipe> [count\|all]` checks the tool and station, walks to a forge or fire if needed, and crafts from its own materials. `disenchant <item>` | On its own |
+| Goals, identity, timing | Measurable aims, who the character is, how long a plan holds | Always |
+
+### Earned, not handed out
+
+With `OllamaChat.Autopilot.NoHandouts` (on by default) an enrolled bot has only what it earned, like
+a player. For enrolled bots only, Playerbots' handouts are off:
+
+- **Level-ups:** no free talents, trainer spells, consumables or gear, and no level-up teleport.
+- **Re-rolls and refreshes:** none (they empty the bags, set the money and hand out supplies).
+- **Dungeon finder:** autopilot accepts the group itself instead of Playerbots' refreshing accept.
+- **Death:** no free repair on release and no sickness-free spirit healer. The bot runs back to its
+  body; if it can't make it in time, it takes the spirit healer's resurrection like a player.
+- **Flights:** no taxi cheat. It flies only between flight points it has discovered.
+- **Orders:** `maintenance`, `autogear`, `bis` and a free `talents switch` are refused.
+
+Enrolled random bots also stay logged in across restarts (`KeepOnline`), and are kept out of
+Playerbots' level-bracket re-rolls (`AiPlayerbot.LevelBrackets.*`) by a `character_social` row owned
+by guid 0 (no character), noted `ollama autopilot`, rebuilt at startup and removed when the bot
+leaves autopilot.
+
+Things the module can't change per bot:
+
+- **Free eating and drinking:** Playerbots' global `AiPlayerbot.BotCheats` `food`. Remove `food`
+  there if you want bots to buy their food.
+- **Reset at max level:** `AiPlayerbot.ResetBotLevel.*` (off by default) ignores friend lists. If you
+  turn it on, add enrolled bots to `AiPlayerbot.ResetBotLevel.ExcludeNames`.
+
+### What it doesn't control
+
+- **Fighting, targeting, casting and rotations.** Playerbots' AI does these. A bot attacked on the
+  way fights back first, then carries on.
+- **Orders on the deny list** (`Autopilot.DeniedCommands`): by default logout, resets, destroying
+  items, teleports, summons, mail, cheats, debug, raw `do` actions, Playerbots' own `leave`,
+  releasing the spirit, guild management and Playerbots' `rpg` commands.
+- **Bots in a human's group.** The player leads; only combat, whisper and group orders are carried
+  out. With `WithRealPlayer = 0` autopilot doesn't touch them at all.
+- **Bots in a dungeon or battleground, or following a bot group's leader.** Only combat (and
+  whisper and group) orders. Out-of-combat strategies go back to what the bot had before; when it
+  leaves, the LLM's strategies return and it is asked what to do next.
+- **Bots it can't plan for.** With nobody near (the default reach) a bot keeps its last orders.
+
+### Getting around
+
+Travel is autopilot's own; it doesn't use Playerbots' NewRpg.
+
+- **Walking.** Anything further than 60 yards follows a route built on the server's navmesh, the
+  way mod-city-siege routes its armies, along Playerbots' road network on long walks. A bot only
+  ever moves along a real navmesh path: never through walls, never up a mountainside, but up
+  stairs and spiral staircases, through doors and over bridges. It is handed one node (about 28
+  yards) at a time, and the route is built a few hundred yards ahead. A stuck bot reroutes twice
+  before the trip fails, and no single walk runs longer than half an hour.
+- **Reaching people.** A walk up to an NPC is done only within touching distance, in three
+  dimensions, so the foot of a tower is not "there".
+- **Staying on the road.** While on a trip, `grind` doesn't pull monsters in reach or wander off.
+  Whatever attacks the bot is fought, and grind picks up again on arrival.
+- **Looting kills.** After a fight, the bot loots the bodies it may loot within 25 yards before it
+  moves on, the way the client does. Quest items drop this way.
+- **Casting on the way.** The walk waits while the bot casts (a pet summon, a buff) and stops for
+  two seconds every thirty, because Playerbots never starts a spell with a cast time while moving.
+- **Flights.** Taken when they clearly save distance and the bot can pay, between flight points it
+  has discovered. Bots pick up flight points as they pass flight masters.
+- **Boats and zeppelins.** Found at startup from the server's transports. A dock belonging to the
+  other faction is never used; neutral ports such as Booty Bay are open to both. The bot waits at
+  the dock, boards when the ship docks, stays on deck and steps off at the other end.
+- **Portals.** The Dark Portal both ways, and city portals in Shattrath, Dalaran, the Silvermoon orb
+  and the like. A portal belonging to the other faction is never used.
+- **Another way.** If a crossing doesn't work, the bot tries another rather than giving up.
+
+**No teleporting** (`NoTeleport`, on by default). Playerbots' periodic teleport is pushed back every
+hour. A dead bot releases, walks its ghost back and reclaims its body; after `CorpseRunMinutes` (10)
+it takes the spirit healer's resurrection. `NoRandomize` holds Playerbots' periodic re-roll. Both
+holds are set at startup, before any bot logs in.
+
+**Handing back.** Before autopilot changes anything, the bot's strategies are recorded. When it is
+turned off, or autopilot is disabled, the bot goes back to exactly that.
+
+### Quick start
+
+1. Apply `data/sql/characters/base/2026_10_05_autopilot.sql` to your characters database (an
+   earlier version of the tables is repaired at startup).
+2. In `mod_ollama_chat.conf`:
+   ```ini
+   OllamaChat.Autopilot.Enable = 1
+   OllamaChat.Autopilot.Select.RandomBotPercent = 5
+   OllamaChat.Autopilot.Debug = 1                 # log every plan and order
+   ```
+3. Restart, or run `.ollama reload`. Stand near some bots: bots near real players are planned for
+   first.
+4. `.ollama autopilot status <bot>` shows a bot's identity, plan, goal and what each order did;
+   `.ollama autopilot history <bot>` shows the diary. The [monitor addon](#the-ollama-monitor-addon)
+   shows all of it live.
+
+### Choosing which bots
+
+| Setting | Selects |
+|---|---|
+| `Select.RandomBotPercent` | That share of random bots. The selection is stable, so raising it only adds bots |
+| `Select.RealPlayerGuilds` | Every bot in a guild with a human member, online or not |
+| `Select.Guilds` / `Select.Accounts` | Bots in the listed guild or account ids |
+| `Select.Include` / `Select.Exclude` | Bots by name. Exclude always wins |
+| `Select.AltBots` | Alt and addclass bots (off by default) |
+| `Select.MinLevel` / `MaxLevel` | Level band for the rules above (1 to 80) |
+| `MaxEnrolled` | Cap on rule-selected bots. Deleted characters free their place |
+| `AllowMasterEnroll` | Lets a bot's master whisper `nc +autopilot` |
+
+`.ollama autopilot on|off <bot>` (or the monitor's Turn on / Turn off) always overrides the rules.
+
+### Controlling cost
+
+A bot asks for a new plan when its last plan runs out, or when something happens: a level, a goal
+done or stalled, an errand done or failed, an alert (deaths, broken gear, full bags, an empty quest
+log with quests nearby, an invite), a player's request, or leaving a dungeon or group. How often it
+may ask depends on its tier:
+
+| Tier | When (defaults) | Asks at most every |
+|---|---|---|
+| foreground | a real player in the same zone, or a guildmate online | `DecisionIntervalMinutes` (15), or sooner if the model asked |
+| background | a real player on the same map | `BackgroundIntervalMinutes` (30) |
+| dormant | nobody around | not asked; keeps its last orders |
+
+All plans share `LlmCallsPerHour` (300). To give the LLM to more bots:
+
+| Profile | `ForegroundScope` | `BackgroundScope` | `MinimumTier` |
+|---|---|---|---|
+| Light (default) | `zone` | `map` | `dormant` |
+| Busy realm | `map` | `world` | `dormant` |
+| Everyone thinks | `world` | `always` | `background` |
+
+Raise `LlmCallsPerHour` and `MaxConcurrentPlans` to match. `Autopilot.Model` can send planning to a
+different model than chat.
+
+**No real players online** (a selfbot, or an empty realm): set `OllamaChat.Autopilot.RequireRealPlayer
+= 0` so every enrolled bot is planned for. Playerbots also idles bots with no real player near
+(`AiPlayerbot.BotActiveAlone`, 10% by default); for every bot awake, set
+`AiPlayerbot.BotActiveAlone = 100` and `AiPlayerbot.botActiveAloneSmartScale = 0` in
+`playerbots.conf`, or the lighter `AiPlayerbot.BotActiveAloneForceWhenInMap = 1`. The monitor's
+Overview shows each bot's "playerbots activity".
+
+### Making it yours
+
+- `Autopilot.DeniedCommands` lists orders the LLM may never give. `nc +pvp` denies one change; `nc`
+  denies every out-of-combat strategy change.
+- `Autopilot.CommandReference` replaces what the LLM is told it can order.
+- `Autopilot.PromptTemplate` replaces the whole planning prompt.
+
+Every option is documented in `mod_ollama_chat.conf.dist` under *AUTOPILOT*; design notes are in
+[`docs/autopilot-plan.md`](docs/autopilot-plan.md).
+
+### Good to know
+
+- Boats and zeppelins depend on the server's transports running. A bot that waits at a dock for
+  `Travel.BoatWaitMinutes` with nothing coming fails the trip, and the LLM is told. The startup log
+  line "indexed N boat/zeppelin crossings ..." shows what was found.
+- If the model turns a quest in without choosing a reward, autopilot takes the usable choice with
+  the highest item level.
+- Decisions are only as good as your model. A small model may give thin identities or orders that
+  don't fit. Every refused or failed order is shown to the LLM on its next plan.
+
+---
+
+## The Ollama Monitor addon
+
+`addon/OllamaMonitor` is a client addon for WoW 3.3.5a that shows what autopilot bots are doing,
+live, without reading logs.
+
+**Install:** copy `addon/OllamaMonitor` into your client's `Interface/AddOns`. Log in on an account
+at `OllamaChat.Monitor.MinSecurity` (administrator by default), then type `/om` or click the
+spyglass on the minimap (left-click shows or hides the window, right-click switches to log only,
+drag to move it).
+
+**The window:**
+
+- **Title bar:** drag to move. The pill shows whether autopilot is on; when it is off, a red banner
+  says why, and it also says when your account may not use the monitor or the server doesn't answer.
+- **Left:** every online autopilot bot, with class icon, level, state (fighting, travelling,
+  waiting on the model, idle, ...) and current task. Search by name, zone, state or task; the
+  Fighting / Moving / Waiting / Idle filters show counts and narrow the list.
+- **Bot card:** name, level, class, zone, task, state and tier, with the action buttons.
+- **Pages**, refreshed automatically:
+  - **Overview:** position, health, combat, movement, Playerbots' engine, activity and strategies,
+    group, the model's identity, plan, goal, reason and last orders, and the watchdogs.
+  - **Travel:** the errand, every leg of the trip, and the route builder's state.
+  - **Planner:** the last prompt sent for this bot, and its raw reply or error.
+  - **Chat:** personality, pacing, queued replies, recent replies and what became of them, history,
+    the last chat prompt and reply.
+  - **Mind:** memories, relationships, sentiment, recent topics and witnessed events.
+  - **Events:** orders and results, decisions, requests and the diary.
+- **Buttons:** **Follow camera** (your camera follows the bot, the way Mind Vision does; you are
+  teleported along across maps, never into a dungeon), **Teleport to**, **Replan now**, **Status to
+  chat**, and **Turn off / Turn on** (with nothing selected, Turn on uses your target). Every button
+  goes through the monitor, so it needs only `Monitor.MinSecurity`.
+- **Footer:** camera state, last update, **Auto refresh** and **Plain text** (no colours, so text
+  copies cleanly with Ctrl+C), and a whisper box that talks to the bot through the normal chat.
+- **Log only:** the button beside the close X shrinks the window to the bot's name and live log,
+  see-through; drag the corner to resize. The mode and size are remembered.
+
+---
+
+## Commands
+
+All `.ollama` commands need an administrator account (`SEC_ADMINISTRATOR`). On the console, drop the
+leading dot.
+
+### `.ollama`
+
+| Command | Does |
+|---|---|
+| `.ollama reload` | Reloads the config, personality packs and sentiment data without a restart |
+| `.ollama status` | Endpoint and model, think-mode support, queue depth and workers, delivered and dropped counts, why replies were suppressed, the last error. The first thing to run when bots go quiet |
+| `.ollama test <prompt>` | Sends one prompt and logs the raw and cleaned output side by side, with the round-trip time |
+| `.ollama sentiment view [bot] [player]` | Sentiment between bots and players |
+| `.ollama sentiment set <bot> <player> <value>` | Sets it (0.0 to 1.0) |
+| `.ollama sentiment reset [bot] [player]` | Resets it |
+| `.ollama personality get <bot>` | A bot's personality |
+| `.ollama personality set <bot> <personality>` | Assigns one |
+| `.ollama personality list` | Every personality and its description |
+
+### `.ollama autopilot`
+
+| Command | Does |
+|---|---|
+| `.ollama autopilot status [bot]` | Overview (and why autopilot is off, if it is), or one bot's identity, plan, strategies, orders, goal and progress |
+| `.ollama autopilot preview` | Dry-runs the selection rules: matches, tiers, LLM demand against the budget |
+| `.ollama autopilot on\|off\|rules <bot>` | Force on, force off, or hand back to the rules |
+| `.ollama autopilot history <bot> [n]` | The bot's diary: every plan, order, errand and event |
+| `.ollama autopilot identity <bot> [clear]` | Show the identity, or have the LLM write a new one |
+| `.ollama autopilot goal <bot> [kind target\|clear]` | Show or set a goal, e.g. `goal Bob reach_skill mining 150` |
+| `.ollama autopilot replan <bot>` | Ask the LLM now |
+
+### Addon
+
+| Command | Does |
+|---|---|
+| `/om` | Opens or closes the monitor |
+| `/om mini` | Switches between the full window and log only |
+| `/om stop` | Releases the camera |
+| `/om pause` / `/om resume` | Stops and restarts the auto refresh |
+
+---
 
 ## Installation
 
-> [!IMPORTANT]
-> **Cross-Platform Support**: This module now uses cpp-httplib (header-only) instead of curl, eliminating compilation issues on Windows and simplifying installation on all platforms.
+### Requirements
 
-1. **Prerequisites:**
-   - Ensure you have liyunfan1223's AzerothCore (https://github.com/liyunfan1223/azerothcore-wotlk) installation with the Player Bots (https://github.com/liyunfan1223/mod-playerbots) module enabled.
-   - The module depends on:
-     - **fmtlib** (https://github.com/fmtlib/fmt) - For string formatting
-     - **nlohmann/json** (https://github.com/nlohmann/json) - For JSON processing (**bundled with module** - no installation needed)
-     - cpp-httplib (https://github.com/yhirose/cpp-httplib) - Header-only HTTP library (included, no installation needed)
-     - Ollama LLM support – set up a local instance of the Ollama API server with the model of your choice. More details at https://ollama.com
+- [liyunfan1223's AzerothCore](https://github.com/liyunfan1223/azerothcore-wotlk) with
+  [mod-playerbots](https://github.com/liyunfan1223/mod-playerbots).
+- [fmt](https://github.com/fmtlib/fmt). [nlohmann/json](https://github.com/nlohmann/json) and
+  [cpp-httplib](https://github.com/yhirose/cpp-httplib) are bundled.
+- An LLM: a local [Ollama](https://ollama.com) server, or a hosted provider.
+- For HTTPS providers, an OpenSSL build (see [Using other LLM providers](#using-other-llm-providers)).
 
-2. **Install Dependencies:**
+### Server
 
-   ### Windows (vcpkg):
-   ```bash
-   vcpkg install fmt
-   ```
+1. **Install fmt:**
 
-   ### Ubuntu/Debian:
-   ```bash
-   sudo apt update
-   sudo apt install libfmt-dev
-   ```
+   | Platform | Command |
+   |---|---|
+   | Windows (vcpkg) | `vcpkg install fmt` |
+   | Ubuntu / Debian | `sudo apt install libfmt-dev` |
+   | CentOS / RHEL / Fedora | `sudo dnf install fmt-devel` |
+   | macOS | `brew install fmt` |
+   | Arch | `sudo pacman -S fmt` |
 
-   ### CentOS/RHEL/Fedora:
-   ```bash
-   sudo yum install fmt-devel  # or dnf install fmt-devel
-   ```
-
-   ### macOS (Homebrew):
-   ```bash
-   brew install fmt
-   ```
-
-   ### Arch Linux:
-   ```bash
-   sudo pacman -S fmt
-   ```
-
-3. **Clone the Module:**
+2. **Clone the module:**
    ```bash
    cd /path/to/azerothcore/modules
    git clone https://github.com/DustinHendrickson/mod-ollama-chat.git
    ```
-
-4. **Recompile AzerothCore:**
+3. **Rebuild AzerothCore:**
    ```bash
-   cd /path/to/azerothcore
-   mkdir build && cd build
-   cmake ..
-   make -j$(nproc)
+   cd /path/to/azerothcore/build
+   cmake .. && make -j$(nproc)
    ```
-
-5. **Configuration:**
-   Copy the default configuration file to your server configuration directory and change to match your setup (if not already done):
+4. **Copy the config** and edit it to match your setup:
    ```bash
-   cp /path/to/azerothcore/modules/mod-ollama-chat/conf/mod_ollama_chat.conf.dist /path/to/azerothcore/env/dist/etc/modules/mod_ollama_chat.conf
+   cp modules/mod-ollama-chat/conf/mod_ollama_chat.conf.dist env/dist/etc/modules/mod_ollama_chat.conf
    ```
+5. **Start the server.** The module's tables in `data/sql/characters/base/` are applied by the core's
+   updater on start; the autopilot tables are also checked and repaired by the module.
 
-6. **Restart the Server:**
-   ```bash
-   ./worldserver
-   ```
+### Setting up Ollama
 
-## Setting up Ollama Server
+1. **Install** from [ollama.com](https://ollama.com) (Windows and macOS installers; on Linux
+   `curl -fsSL https://ollama.com/install.sh | sh`).
+2. **Start it:** `ollama serve` (listens on `http://localhost:11434`).
+3. **Pull a model** that fits your hardware, for example `ollama pull llama3.2:1b`. Browse
+   [ollama.com/library](https://ollama.com/library).
+4. **Check it:** `curl http://localhost:11434/api/tags` lists your models.
+5. **Point the module at it** with `OllamaChat.Url` if it runs elsewhere.
 
-This module requires a running Ollama server to function. Ollama allows you to run large language models locally on your machine.
-
-### Installing Ollama
-
-Download and install Ollama from [ollama.com](https://ollama.com). It supports Windows, macOS, and Linux.
-
-- **Windows/macOS:** Download the installer from the website and run it.
-- **Linux:** Follow the installation instructions for your distribution (e.g., `curl -fsSL https://ollama.com/install.sh | sh`).
-
-### Starting the Ollama Server
-
-Once installed, start the Ollama server:
-
-```bash
-ollama serve
-```
-
-This will start the server on `http://localhost:11434` by default.
-
-### Running Ollama Across the Network
-
-If you want to run the Ollama server on a different computer than your AzerothCore server, set the `OLLAMA_HOST` environment variable to `0.0.0.0` before starting the server:
-
-```bash
-export OLLAMA_HOST=0.0.0.0
-ollama serve
-```
-
-This binds the server to all network interfaces, allowing connections from other machines on your network. Update the `OllamaChat.Url` in `mod-ollama-chat.conf` to use the IP address of the machine running Ollama (e.g., `http://192.168.1.100:11434`).
+To run Ollama on another machine, set `OLLAMA_HOST=0.0.0.0` before `ollama serve` and use that
+machine's address in `OllamaChat.Url` (e.g. `http://192.168.1.100:11434`).
 
 > [!WARNING]
-> Exposing Ollama to the network may pose security risks. Ensure your firewall allows traffic on port 11434 only from trusted networks, and consider additional security measures if exposing to the internet.
+> Exposing Ollama to a network can be a security risk. Allow port 11434 only from trusted machines.
 
-### Pulling a Model
+### Using other LLM providers
 
-Before using the module, pull a model that the bots will use for generating responses. For example, to pull the Llama 3.2 1B model:
-
-```bash
-ollama pull llama3.2:1b
-```
-
-You can find available models at [ollama.com/library](https://ollama.com/library). Choose a model that fits your hardware capabilities.
-
-### Connecting the Module
-
-The module connects to the Ollama API via the configuration in `mod-ollama-chat.conf`. The default endpoint is `http://localhost:11434`. If your Ollama server is running on a different host or port, update the `OllamaChat.Url` setting.
-
-### Checking if Ollama is Running
-
-To verify that the Ollama server is running and accessible, you can test the API:
-
-```bash
-curl http://localhost:11434/api/tags
-```
-
-This should return a JSON response listing available models. If you get a connection error, ensure the server is started and the endpoint is correct.
-
-## Using Other LLM Providers (OpenAI, OpenRouter, Claude)
-
-Ollama is the default, but it is not required. The only Ollama-specific part
-of the module is how a single request is encoded, so any service that speaks
-one of two common API formats can be used instead. Four settings in
-`mod-ollama-chat.conf` control this:
+Ollama is the default, but not required. Four settings in `mod_ollama_chat.conf` switch provider:
 
 | Setting | Meaning |
 |---|---|
-| `OllamaChat.Provider` | `ollama` (default), `openai`, or `anthropic` |
-| `OllamaChat.Url` | The full URL of the provider's generation endpoint |
+| `OllamaChat.Provider` | `ollama` (default), `openai` or `anthropic` |
+| `OllamaChat.Url` | The provider's full generation endpoint |
 | `OllamaChat.Model` | The model name as the provider publishes it |
-| `OllamaChat.ApiKey` | The provider's API key. Leave empty for local servers that need none |
-| `OllamaChat.ApiKeyHeader` | Optional. Only for services with their own header name, such as Azure OpenAI (`api-key`) |
+| `OllamaChat.ApiKey` | The API key; empty for local servers that need none |
+| `OllamaChat.ApiKeyHeader` | Optional, for services with their own header name such as Azure OpenAI (`api-key`) |
 
-`openai` means the **OpenAI Chat Completions format**, which is the de facto
-standard and is spoken by far more than OpenAI: OpenRouter, Groq, Together,
-Mistral, DeepSeek, xAI, Google Gemini (through its OpenAI-compatible
-endpoint), LM Studio, vLLM, llama.cpp server, and Ollama's own
-`/v1/chat/completions` route all accept it. `anthropic` is the native Claude
-Messages API. Claude is also reachable through OpenRouter using `openai`.
+`openai` is the **OpenAI Chat Completions format**, spoken by OpenAI, OpenRouter, Groq, Together,
+Mistral, DeepSeek, xAI, Google Gemini (its OpenAI-compatible endpoint), LM Studio, vLLM, llama.cpp
+server and Ollama's own `/v1/chat/completions`. `anthropic` is the native Claude Messages API;
+Claude is also reachable through OpenRouter with `openai`.
 
-### Examples
-
-**OpenAI**
+<details>
+<summary><b>Examples</b></summary>
 
 ```ini
+# OpenAI
 OllamaChat.Provider = openai
 OllamaChat.Url      = https://api.openai.com/v1/chat/completions
 OllamaChat.Model    = gpt-4o-mini
 OllamaChat.ApiKey   = sk-...
-```
 
-**OpenRouter** (one key, access to many models from many vendors)
-
-```ini
+# OpenRouter (one key, many vendors)
 OllamaChat.Provider = openai
 OllamaChat.Url      = https://openrouter.ai/api/v1/chat/completions
 OllamaChat.Model    = openai/gpt-4o-mini
 OllamaChat.ApiKey   = sk-or-...
-```
 
-**Anthropic (Claude)**
-
-```ini
+# Anthropic (Claude)
 OllamaChat.Provider = anthropic
 OllamaChat.Url      = https://api.anthropic.com/v1/messages
 OllamaChat.Model    = claude-haiku-4-5-20251001
 OllamaChat.ApiKey   = sk-ant-...
-```
 
-**LM Studio** (local, no key needed)
-
-```ini
+# LM Studio (local, no key)
 OllamaChat.Provider = openai
 OllamaChat.Url      = http://localhost:1234/v1/chat/completions
 OllamaChat.Model    = <the model id LM Studio shows in its server tab>
 ```
 
-### Steps
+</details>
 
-1. Edit the four settings above in `mod-ollama-chat.conf`.
-2. Restart `worldserver`, or run `.ollama reload` in game or `ollama reload`
-   on the console.
-3. Run `.ollama status`. The first line now shows the provider and whether a
-   key is set (the key itself is never printed).
-4. Run `.ollama test hello` to send one request and see the reply, or the
-   provider's error message if something is wrong (bad key, wrong model name,
-   wrong URL).
+Then restart or run `.ollama reload`, check `.ollama status` (it shows the provider and whether a key
+is set, never the key), and run `.ollama test hello`.
 
-### What to know
+<details>
+<summary><b>What to know</b></summary>
 
-- **HTTPS requires an OpenSSL build.** The CMake output says
-  `[mod-ollama-chat] OpenSSL found - HTTPS support enabled` when it is, and
-  `.ollama status` shows `HTTPS: available`. Without it, an `https://` URL is
-  reported as an error at startup and every request fails. On Windows install
-  OpenSSL (for example `vcpkg install openssl` or the Win64 OpenSSL installer)
-  and re-run CMake; on Linux install `libssl-dev` or `openssl-devel`.
-- **Certificates are verified when a key is set.** By default the module skips
-  TLS certificate checks (so self-signed reverse proxies in front of a local
-  Ollama keep working) but turns them on whenever `OllamaChat.ApiKey` is
-  non-empty, since a key should never travel over an unverified connection.
-  `OllamaChat.VerifyCertificates` overrides this either way.
-- **API keys.** Every hosted provider needs one; put it in `OllamaChat.ApiKey`.
-  The module sends it as a bearer token for OpenAI format and as
-  `x-api-key` for Anthropic; `OllamaChat.ApiKeyHeader` overrides the header
-  name for services like Azure OpenAI. A rejected key (HTTP 401/403) is
-  reported once in the log with what to check.
-- **Cost and rate limits.** Random chatter and event chatter across many bots
-  adds up fast on a metered API, and hosted providers answer bursts with
-  HTTP 429. The module waits and retries a bounded number of times
-  (`OllamaChat.RateLimitRetries`, honouring the provider's `Retry-After`,
-  capped by `OllamaChat.RateLimitMaxWaitSeconds`) and logs the first
-  occurrence. Start with `OllamaChat.EnableRandomChatter = 0` and a low
-  `OllamaChat.MaxConcurrentQueries`, and watch the provider's usage page before
-  opening it up.
-- **Settings that do not apply are not sent.** `NumCtx`, `NumThreads`,
-  `RepeatPenalty`, `MinP` and `TopK` have no equivalent in the OpenAI format;
-  Anthropic additionally has no `TopP`, `Seed`, or penalties. `NumPredict`
-  works everywhere (Anthropic requires a cap, so `0` becomes 1024 there).
-- **Think mode.** There is no capability probe for these providers, since
-  that would be a billed request. Under `ThinkMode = auto` reasoning is never
-  requested. Under `on` it is requested on every call (`reasoning_effort` for
-  OpenAI format, an extended-thinking budget for Anthropic) and switched off
-  for the session if the provider rejects it.
-- **Self-healing parameters.** Newer OpenAI models reject `max_tokens` in
-  favour of `max_completion_tokens`, and OpenAI reasoning models reject
-  explicit sampling values. Both are detected from the first rejection, logged
-  once, and the request is retried immediately, so no reply is lost.
-- **Keep the key private.** Treat `mod-ollama-chat.conf` like
-  `worldserver.conf`: readable only by the account running the server, and
-  never committed to a repository.
+- **HTTPS needs an OpenSSL build.** CMake prints `[mod-ollama-chat] OpenSSL found - HTTPS support
+  enabled`, and `.ollama status` shows `HTTPS: available`. Without it an `https://` URL is reported
+  at startup and every request fails. On Windows install OpenSSL (`vcpkg install openssl`) and
+  re-run CMake; on Linux install `libssl-dev` or `openssl-devel`.
+- **Certificates are verified when a key is set.** Checks are skipped by default (so self-signed
+  proxies in front of a local Ollama work) but turned on whenever `OllamaChat.ApiKey` is set.
+  `OllamaChat.VerifyCertificates` overrides this.
+- **API keys** go in `OllamaChat.ApiKey`: a bearer token for OpenAI format, `x-api-key` for
+  Anthropic. A rejected key (HTTP 401/403) is logged once with what to check.
+- **Cost and rate limits.** Chatter across many bots adds up on a metered API. HTTP 429 is retried
+  a bounded number of times (`OllamaChat.RateLimitRetries`, honouring `Retry-After`, capped by
+  `OllamaChat.RateLimitMaxWaitSeconds`). Start with `OllamaChat.EnableRandomChatter = 0` and a low
+  `OllamaChat.MaxConcurrentQueries`, and watch the provider's usage page.
+- **Settings that don't apply aren't sent.** `NumCtx`, `NumThreads`, `RepeatPenalty`, `MinP` and
+  `TopK` have no OpenAI-format equivalent; Anthropic also has no `TopP`, `Seed` or penalties.
+  `NumPredict` works everywhere (Anthropic needs a cap, so `0` becomes 1024).
+- **Self-healing parameters.** Newer OpenAI models reject `max_tokens` for
+  `max_completion_tokens`, and reasoning models reject sampling values. Both are detected from the
+  first rejection, logged once and retried at once.
+- **Keep the key private.** Treat the conf like `worldserver.conf`.
 
-## Configuration Options
+</details>
 
-> For a complete list of all available configuration options with comments and defaults, see `mod-ollama-chat.conf.dist` included in this repository.
+---
 
-## Text Commands
+## Configuration
 
-The module provides several in-game text commands for administrators (Game Masters) to manage and monitor the Ollama chat functionality. All commands require **SEC_ADMINISTRATOR** security level (GM level 3 or higher).
+Every setting is documented, with its default, in
+[`conf/mod_ollama_chat.conf.dist`](conf/mod_ollama_chat.conf.dist), which is the module's real
+reference. Most changes apply with `.ollama reload`. Where to start:
 
-### `.ollama reload`
-Reloads the module's configuration from `mod-ollama-chat.conf` without restarting the server. Also reloads personality packs and sentiment data.
-- **Security Level:** SEC_ADMINISTRATOR
-- **Usage:** `.ollama reload`
-- **Console Equivalent:** `ollama reload`
-
-### `.ollama sentiment view [bot_name] [player_name]`
-Displays sentiment tracking data between bots and players.
-- **Security Level:** SEC_ADMINISTRATOR
-- **Usage:**
-  - `.ollama sentiment view` - Shows all sentiment data
-  - `.ollama sentiment view BotName` - Shows sentiment data for a specific bot
-  - `.ollama sentiment view BotName PlayerName` - Shows sentiment between specific bot and player
-- **Console Equivalent:** `ollama sentiment view [bot] [player]`
-
-### `.ollama sentiment set <bot_name> <player_name> <value>`
-Manually sets the sentiment value between a bot and player (0.0 to 1.0).
-- **Security Level:** SEC_ADMINISTRATOR
-- **Usage:** `.ollama sentiment set BotName PlayerName 0.8`
-- **Console Equivalent:** `ollama sentiment set <bot> <player> <value>`
-
-### `.ollama sentiment reset [bot_name] [player_name]`
-Resets sentiment data to default values.
-- **Security Level:** SEC_ADMINISTRATOR
-- **Usage:**
-  - `.ollama sentiment reset` - Resets all sentiment data
-  - `.ollama sentiment reset BotName` - Resets all sentiment data for a specific bot
-  - `.ollama sentiment reset BotName PlayerName` - Resets sentiment between specific bot and player
-- **Console Equivalent:** `ollama sentiment reset [bot] [player]`
-
-### `.ollama personality get <bot_name>`
-Displays the current personality assigned to a bot.
-- **Security Level:** SEC_ADMINISTRATOR
-- **Usage:** `.ollama personality get BotName`
-- **Console Equivalent:** `ollama personality get <bot>`
-
-### `.ollama personality set <bot_name> <personality>`
-Manually assigns a personality to a bot.
-- **Security Level:** SEC_ADMINISTRATOR
-- **Usage:** `.ollama personality set BotName Gamer`
-- **Console Equivalent:** `ollama personality set <bot> <personality>`
-
-### `.ollama personality list`
-Lists all available personalities and their descriptions.
-- **Security Level:** SEC_ADMINISTRATOR
-- **Usage:** `.ollama personality list`
-- **Console Equivalent:** `ollama personality list`
-
-> [!NOTE]
-> All commands can also be executed from the server console by replacing the leading dot (.) with the command prefix used in your console (typically none or a custom prefix).
-
-### `.ollama status`
-
-Shows what the module currently thinks it is doing. Reports the endpoint and
-model, whether think mode is supported and why, dispatcher queue depth and
-worker count, delivery and drop counters, governor state (including *why*
-replies were suppressed), and the last error.
-
-This is the first thing to run when bots go quiet.
-
-### `.ollama test <prompt>`
-
-Sends one prompt straight to Ollama and writes the raw output and the
-post-processed output side by side to the server log (`module.ollamachat`),
-along with the round-trip time and whether think mode was used. Turns "the bots
-aren't talking" into a one-command diagnosis.
-
-## How It Works
-
-1. **Chat Filtering and Triggering**  
-   When a player (or bot) sends a chat message, the module checks the message's type, distance, and if it starts with any configured blacklist command prefix. If party restrictions are enabled, only bots in the same non-raid party as the real player can respond. Only eligible messages in range and not matching the blacklist will trigger a bot response.
-
-2. **Bot Selection**  
-   The system gathers all bots within the relevant distance, determines eligibility based on player/bot reply chance, and caps responses per message using `MaxBotsToPick` and related settings.
-
-3. **Prompt Assembly**  
-   For each reply, a prompt is assembled by combining configurable templates with live in-game context: bot/player class, race, gender, role/spec, faction, guild, level, zone, gold, group, environment info, personality, and if enabled, recent chat history between that player and the bot.
-
-4. **LLM Request**  
-   The prompt is sent to the Ollama API using the configured model and parameters. All LLM requests run asynchronously, ensuring no lag or blocking of the server.
-
-5. **Response Routing**  
-   Bot responses are routed back through the appropriate chat channel in game, whether it’s say, yell, party or general.
-
-6. **Personality Management**  
-   If RP personalities are enabled, each bot uses its assigned personality template. Personality definitions can be changed on the fly and reloaded live—no server restart required.
-
-7. **Random & Event-Based Chatter**  
-   In addition to responding to direct chat, bots will occasionally generate random environment-aware lines when real players are nearby, and will also react to key in-game events (e.g., PvP/PvE kills, loot, deaths, quests, duels, level-ups, achievements, using objects) using context-specific templates and personalities.
-
-8. **Live Reloading**  
-   You can hot-reload the module config and personality packs in-game using the `.ollama reload` GM command or from the server console. All changes take effect immediately without requiring a restart.
-
-9. **Fully Configurable**  
-   All settings—reply logic, distances, frequencies, blacklist, prompt templates, chat history, personalities, random/event chatter, LLM params, and more—are controlled via `mod-ollama-chat.conf` and can be adjusted and reloaded live at any time.
-
-## Personality Packs
-
-`mod-ollama-chat` supports Personality Packs, which are collections of personality templates that define how bots roleplay and interact in-game.
-
-- To use a Personality Pack, download or create a `.sql` file named in the format `YYYY_MM_DD_personality_pack_NAME.sql`.
-
-- Place the `.sql` file in `modules/mod-ollama-chat/data/sql/characters/updates/`.
-
-- The module will automatically detect and apply any new Personality Packs when the server starts or updates—no manual SQL import required.
-
-Want to create your own pack or download packs made by the community?  
-
-Visit the [Personality Packs Discussion Board](https://github.com/DustinHendrickson/mod-ollama-chat/discussions)
-
-## Debugging
-
-For detailed logs of bot responses, prompt generation, and LLM interactions, enable debug mode via your server logs or module-specific settings.
-
-
-
-## Conversation Control
-
-Bot chat can run away in several different ways, so there are four independent
-brakes. All are configurable; see the `CONVERSATION GOVERNOR` section of the
-config file.
-
-| Brake | What it stops |
+| Section | Covers |
 |---|---|
-| **Chain depth + decay** | A bot replying to a bot replying to a bot. Each hop also multiplies the reply chance down, so chains lose energy before hitting the hard ceiling. |
-| **The audience rule** | Bots holding conversations with nobody listening. Bots may only reply to *other bots* while a real player has spoken in that channel recently. This does most of the work. |
-| **Cooldowns and rate limits** | One bot, or one crowd, dominating a channel. Per-bot, per-channel, and server-wide. The global limit also caps your LLM spend. |
-| **Repetition scoring** | The same line twice, and the same *opening phrase* twice. Candidate replies are scored against the bot's own recent lines and the channel's recent traffic. |
+| Core | `OllamaChat.Enable`, provider, URL, model, key, worker threads, queue depth |
+| Chat | Reply chances and distances, random and event chatter, party-only, blacklist, templates |
+| Conversation governor | Chain depth, the audience rule, cooldowns, rate limits, repetition |
+| Memory, roleplay, buffs, think mode | The features above |
+| Autopilot | `OllamaChat.Autopilot.*`: selection, tiers and budget, handouts, travel, groups, player requests |
+| Monitor | `OllamaChat.Monitor.Enable`, `OllamaChat.Monitor.MinSecurity` |
 
-If bots are looping, the setting to reach for first is
-`OllamaChat.BotConversation.RequireRecentHuman`.
+---
 
-## What Bots Talk About
+## How it works
 
-Topics are chosen from weighted categories rather than uniformly, and each bot
-suppresses whatever it used in its last few picks.
+1. **Filtering.** A chat line is checked for type, distance and the command blacklist (and party
+   rules, if on).
+2. **Who answers.** Eligible bots in range are gathered, reply chances applied, and the count capped
+   (`MaxBotsToPick`). The governor's brakes apply here.
+3. **The prompt.** Built on the world thread from templates and live context: both characters, the
+   place, personality, history, memories, relationships, the bot's surroundings, and, for an
+   autopilot bot, its plans.
+4. **The request.** Sent to the model by a bounded worker pool; workers only do HTTP and string
+   work. A slow model sheds load (`OllamaChat.MaxQueueDepth`) instead of building a backlog.
+5. **Delivery.** On the world tick the reply is cleaned (think blocks, tags, markdown), spoken in the
+   right channel, and acted out (facing, gesture). A bot's own say and yell, and guild-wide events,
+   are queued to the world tick so nothing touches another map's objects.
+6. **Autopilot**, alongside: a sweep visits a fixed number of bots each tick, reports facts to the
+   planner when a plan is due, and carries out the orders that come back.
 
-| Category | Default weight | Examples |
-|---|---|---|
-| **People** | 30 | Nearby players by name, class and what they are doing; group members; guildmates online; something the bot just watched happen |
-| **World** | 30 | The nearest *interesting* creature (elite, rare, or a real level threat — never a critter); named NPCs by role; landmarks; corpses; time of day |
-| **Activity** | 25 | Current quest objectives; danger assessment; group needs (someone low, someone out of mana) |
-| **Self** | 15 | Spells, equipped items, bag space — the original topics, kept but demoted |
+---
 
-**Witnessed-event memory.** Bots keep a short memory of what they saw happen
-near them — kills, deaths, level-ups, loot. This is what lets a bot comment on
-the fight you were both just in rather than reciting a fact about itself.
+## Uninstall
 
-Note that `OllamaChat.Snapshot.IncludeSpells` now defaults to **0**. Listing
-every off-cooldown spell a bot knew put dozens of lines of the most quotable
-text in the prompt, which is why bots talked about their spellbook so much.
+<details>
+<summary><b>Steps</b></summary>
 
-## Memory and Relationships
+With the worldserver stopped:
 
-Conversation history is a sliding window. Once a line falls out of it the bot
-has no idea it ever happened, which is why bots otherwise feel like they meet
-you fresh every session. Two mechanisms give them continuity, both bounded so
-the prompt never grows without limit however long a character has been alive.
+1. While the server is still running, set `OllamaChat.Autopilot.Enable = 0` and run
+   `.ollama reload`: online autopilot bots get back the strategies they had before. Then stop the
+   server.
+2. Back up the characters database, and remove the level-bracket shield rows autopilot added:
+   ```sql
+   DELETE FROM character_social WHERE guid = 0 AND note = 'ollama autopilot';
+   ```
+3. Delete `modules/mod-ollama-chat` and `mod_ollama_chat.conf`, re-run CMake and rebuild.
+4. Optionally drop the module's tables from the characters database:
+   `mod_ollama_chat_personality`, `mod_ollama_chat_personality_templates`,
+   `mod_ollama_chat_history`, `mod_ollama_chat_bot_player_sentiments`, `mod_ollama_chat_memories`,
+   `mod_ollama_chat_relationships`, `mod_ollama_chat_voice`, `mod_ollama_chat_autopilot`,
+   `mod_ollama_chat_autopilot_events` and `mod_ollama_chat_autopilot_snapshots`.
+5. Remove `Interface/AddOns/OllamaMonitor` from clients that installed the addon.
 
-**Memory.** History accumulates until it crosses a token budget. At that point
-the model condenses it into a handful of short narrator-style notes, each
-scored 1-10 for importance, and the raw history is cleared. At prompt-build
-time the most important notes are selected within a separate, smaller budget.
-A character gradually accumulates what mattered and forgets the small talk.
+</details>
 
-**Relationships.** When a name comes up often enough in a bot's history, the
-model is asked to write -- or revise -- a sentence on how that bot feels about
-that person. That sentence goes into future prompts, so a character's attitude
-toward you persists and evolves rather than resetting. Whoever the bot is
-currently talking to is always listed first, so their own relationship never
-gets squeezed out by the budget.
+---
 
-Both work in normal mode and in roleplay mode. They complement the numeric
-sentiment score rather than replacing it: sentiment is how warm the bot feels,
-these are *why*.
+## Contributing
 
-Condensation and relationship writing are themselves LLM calls, so they run on
-the dispatcher's workers with a stricter queue allowance than replies get --
-background upkeep can never crowd out live conversation.
-
-Requires `data/sql/characters/base/2026_08_29_memory_relationships.sql`.
-Tune it under the `LONG-TERM MEMORY AND RELATIONSHIPS` section of the config.
-
-| Setting | Default | Effect |
-|---|---|---|
-| `Memory.HistoryTokenLimit` | 1500 | How much history accumulates before it is distilled |
-| `Memory.PromptTokenBudget` | 400 | Hard stop on how much of the prompt memories may use |
-| `Memory.MaxPerBot` | 40 | Notes retained per character; least important dropped first |
-| `Relationship.MentionThreshold` | 8 | How often a name must come up before an opinion is written |
-| `Relationship.MaxPerPrompt` | 3 | Relationships included per prompt |
-
-## Roleplay Mode
-
-Off by default. Turn on with `OllamaChat.Roleplay.Enable`.
-
-Gives each race a speech register and cultural touchstones, and each class a
-worldview — what that character *notices*. A Tauren speaks slowly of the
-Earthmother and the balance; a Forsaken is dry and calls the living "breathers";
-a priest sees wounds, a hunter reads tracks, a rogue counts exits.
-
-`OllamaChat.Roleplay.Strictness` controls how far it goes:
-
-- **0** — Flavour only. Voices colour the prompt, nothing else changes.
-- **1** — In character. Out-of-world vocabulary (`dps`, `nerf`, `patch`, …) is
-  rejected rather than spoken, and faction attitude is applied.
-- **2** — Hard in character. In-world chatter lists replace the shipped
-  out-of-character ones, injuries and distances are described rather than
-  quoted as figures, and think mode is used where the model supports it.
-
-`OllamaChat.Roleplay.CrossFactionGibberish` (on by default in roleplay mode)
-stops bots answering across factions in say/yell — the client renders those as
-gibberish anyway, so a fluent reply is the most immersion-breaking thing the
-module can do.
-
-Race and class voices can be overridden per server in the
-`mod_ollama_chat_voice` table without a rebuild.
-
-## Body Language
-
-Replies are accompanied by movement so they read as conversation rather than as
-a log line.
-
-- **Facing** — the bot turns toward whoever it is answering, just before the
-  line lands. Skipped while moving, casting, in combat, in flight, on a
-  transport, or teleporting.
-- **Gestures** — the model may end a reply with `[emote:wave]`, `[emote:nod]`
-  and similar. The tag is parsed out and stripped before the line is spoken.
-  `*waves*` and a bare `/wave` are also recognised, because models emit those
-  unprompted. Emotes are played through the same code path the client uses, so
-  nearby players see both the animation and the "Bot waves at You." social text,
-  with the correct per-race and per-gender variant.
-- **Emote reactions** — bots react when a player emotes at them, either by
-  mirroring (wave gets a wave), countering (flex gets a laugh), or answering in
-  words. The first two cost no LLM call.
-
-## Think Mode
-
-`OllamaChat.ThinkMode` takes `auto` (default), `on`, or `off`.
-
-Under `auto` the module asks Ollama what the configured model can actually do
-and only ever sends `think` to a model that reports the capability — so a model
-that cannot think is never asked to. It then spends reasoning only where it
-changes the answer: off for short chat lines, on for sentiment analysis and
-strict roleplay replies.
-
-If a live request is ever rejected for asking to think, the module remembers
-that, logs it once, and retries without it. A latency guard
-(`OllamaChat.ThinkMaxLatencyMs`) backs think mode off for the session if it
-proves too slow for chat. You do not need to restart after swapping models —
-`.ollama reload` re-probes.
-
-With a non-Ollama provider (`OllamaChat.Provider = openai` or `anthropic`)
-nothing is probed, because the only way to ask would be a billed request.
-`auto` then never requests reasoning; `on` requests it on every call and backs
-off for the session if the provider rejects it.
-
-## Threading Model
-
-Worker threads do HTTP and string work only. Every read or write of a `Player`,
-`Channel`, `Guild`, `Group` or `Map` happens on the world thread.
-
-Requests are built on the world thread, handed to a bounded worker pool
-(`OllamaChat.WorkerThreads`), and delivered back on the world thread by a
-completion queue drained each tick. Queue depth is capped
-(`OllamaChat.MaxQueueDepth`) so a slow Ollama sheds load instead of building a
-backlog of stale replies.
+Issues and pull requests are welcome. With a bug report, include your AzerothCore revision, the
+module commit, your `mod_ollama_chat.conf` changes, the model and provider, and the worldserver log
+around the failure (`module.ollamachat`). For autopilot, the monitor's Overview, Travel and Planner
+pages show most of what is needed.
 
 ## License
 
-This module is released under the GNU GPL v3 license, consistent with AzerothCore's licensing.
+GNU Affero General Public License v3. See [`LICENSE`](LICENSE).
 
-## Contribution
+## Credits
 
-Developed by Dustin Hendrickson
-
-Pull requests, bug reports, and feature suggestions are welcome. Please adhere to AzerothCore's coding standards and guidelines when submitting contributions.
+Developed by [Dustin Hendrickson](https://github.com/DustinHendrickson). Built on
+[AzerothCore](https://www.azerothcore.org/) and [mod-playerbots](https://github.com/liyunfan1223/mod-playerbots).
+Autopilot's navmesh routing is ported from mod-city-siege. Uses
+[cpp-httplib](https://github.com/yhirose/cpp-httplib), [nlohmann/json](https://github.com/nlohmann/json)
+and [fmt](https://github.com/fmtlib/fmt). This project is unaffiliated with Blizzard Entertainment.
